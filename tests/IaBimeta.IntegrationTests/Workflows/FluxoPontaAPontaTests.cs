@@ -1032,4 +1032,53 @@ public sealed class FluxoPontaAPontaTests(PostgresFixture banco)
         Assert.Equal(botAntes, (await BotAsync(a, r.SessionId)).Count); // nenhuma mensagem automática
         Assert.Equal(FlowStatus.Cancelled, Assert.Single(await InstanciasAsync(a)).Status);
     }
+
+    // ------------------------------------------------------------ IA do tenant desativada (Etapa 05, complementação)
+
+    private static Task DesativarIaAsync(CenarioDeAgentes a) =>
+        a.C.ComoAsync(a.Admin, async sp =>
+        {
+            await sp.GetRequiredService<IaBimeta.AiGateway.Application.AiProviderAdminService>().SetAiEnabledAsync(false);
+            return 0;
+        });
+
+    [Fact]
+    public async Task Com_a_IA_do_tenant_desativada_o_fluxo_que_nao_depende_de_IA_continua_respondendo()
+    {
+        var a = await CenarioAsync("fluxo-ia-off", Menu());
+        await DesativarIaAsync(a);
+        var r = await a.EntrarAsync("mauro", "oi");
+        await ProcessarAsync(a);
+        Assert.Equal("Olá! Sou o assistente.\n\nEscolha uma opção:\n1) Preço\n2) Horário\n3) Falar com atendente\n4) Outra dúvida", Assert.Single(await BotAsync(a, r.SessionId)).Text);
+
+        await a.EntrarAsync("mauro", "2");
+        await ProcessarAsync(a);
+        var bot = await BotAsync(a, r.SessionId);
+        Assert.Equal(2, bot.Count);
+        Assert.Equal("Atendemos de segunda a sexta.\n\nAté logo!", bot[1].Text);
+        Assert.Empty(a.PedidosAoModelo); // nenhuma chamada de IA, como já era sem a IA desativada
+        Assert.Equal(FlowStatus.Completed, Assert.Single(await InstanciasAsync(a)).Status);
+    }
+
+    [Fact]
+    public async Task Com_a_IA_do_tenant_desativada_o_no_de_IA_do_fluxo_entrega_ao_agente_que_encaminha_ao_atendente_sem_chamar_o_modelo()
+    {
+        var a = await CenarioAsync("fluxo-ia-off2", Duvida());
+        var r = await a.EntrarAsync("gabi", "oi");
+        await ProcessarAsync(a);
+        Assert.Equal("Qual é a sua dúvida?", Assert.Single(await BotAsync(a, r.SessionId)).Text);
+
+        await DesativarIaAsync(a);
+        await a.EntrarAsync("gabi", "Como faço para agendar um exame?");
+        await ProcessarAsync(a);
+        a.Avancar(TimeSpan.FromSeconds(4));
+        await a.RelayAsync();
+        await a.ExecutarAsync();
+
+        // O agente recebeu a entrega, mas a IA está desativada: nenhuma chamada nem resposta de IA, a conversa vai ao atendente, e o que o fluxo já disse fica preservado.
+        Assert.Empty(a.PedidosAoModelo);
+        Assert.DoesNotContain(await a.RespostasDaIAAsync(r.SessionId), m => m.ReplyKind == ReplyKind.Generated);
+        Assert.Equal(HandlingMode.HumanAssisted, (await a.C.SessaoAsync(r.SessionId))!.HandlingMode);
+        Assert.Single(await BotAsync(a, r.SessionId));
+    }
 }

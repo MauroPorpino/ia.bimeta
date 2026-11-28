@@ -1162,6 +1162,18 @@ export interface ConfiguracaoDeIa {
   updatedAt: string | null;
   warnings: string[];
   providers: ProvedorDeIa[];
+  /** O atendimento por IA da empresa está ativado (Status Habilitada). Desativada pelo administrador ou bloqueada pela plataforma: falso. */
+  aiEnabled: boolean;
+  /** O corte da última (re)ativação (o que veio antes não é reprocessado); nulo se a IA nunca foi desativada. */
+  enabledSince: string | null;
+}
+
+/** O estado geral da IA como o servidor GRAVOU depois de ativar ou desativar. */
+export interface EstadoDaIa {
+  aiEnabled: boolean;
+  status: string;
+  changed: boolean;
+  enabledSince: string | null;
 }
 
 export interface ResultadoDaEscolhaDoPadrao {

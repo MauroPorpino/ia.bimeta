@@ -22,7 +22,8 @@ public sealed class TurnSchedulerTests
             Opcoes = opcoes ?? new AgentsOptions();
             Relogio = new FakeClock();
             Banco = new InMemoryTurnStore(Opcoes, Relogio);
-            Agendador = new TurnScheduler(Banco, TestContexts.System(Tenant), Opcoes, Relogio);
+            Pendente = new ConversasComPendenteFalsas(() => Relogio.GetUtcNow());
+            Agendador = new TurnScheduler(Banco, TestContexts.System(Tenant), Opcoes, Relogio, Pendente);
         }
 
         public TenantId Tenant { get; }
@@ -32,6 +33,8 @@ public sealed class TurnSchedulerTests
         public FakeClock Relogio { get; }
 
         public InMemoryTurnStore Banco { get; }
+
+        public ConversasComPendenteFalsas Pendente { get; }
 
         public TurnScheduler Agendador { get; }
 
@@ -499,7 +502,7 @@ public sealed class TurnSchedulerTests
     public async Task Sem_contexto_de_tenant_o_agendador_falha_fechado_e_nao_grava()
     {
         var banco = new InMemoryTurnStore(new AgentsOptions(), new FakeClock());
-        var agendador = new TurnScheduler(banco, new RequestContextHolder(), new AgentsOptions(), new FakeClock());
+        var agendador = new TurnScheduler(banco, new RequestContextHolder(), new AgentsOptions(), new FakeClock(), new ConversasComPendenteFalsas(() => DateTimeOffset.UtcNow));
 
         await Assert.ThrowsAsync<TenantContextRequiredException>(() => agendador.OnInboundMessageAsync(Sessao, DateTimeOffset.UtcNow, default));
 

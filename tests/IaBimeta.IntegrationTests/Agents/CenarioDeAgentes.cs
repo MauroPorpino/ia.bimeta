@@ -65,7 +65,9 @@ internal sealed class CenarioDeAgentes
         var c = await CenarioDeConversas.CriarAsync(banco, prefixo, canaisReais: true, agentes: true, fluxos: fluxos);
         var cenario = new CenarioDeAgentes(c, $"sk-CANARIO-{Guid.NewGuid():N}", $"CANARIO-INSTRUCOES-{Guid.NewGuid():N}", fluxos) { UsaAnthropic = usarAnthropic, UsaOllama = usarOllama };
         InstalarDespachante(banco.ProvedorDeIA);
-        var admin = PostgresFixture.ContextoDeUsuario(c.Tenant, Guid.NewGuid(), new PermissionGrant(Permission.TenantSettingsManage, null));
+        var admin = PostgresFixture.ContextoDeUsuario(c.Tenant, Guid.NewGuid(), new PermissionGrant(Permission.TenantSettingsManage, null),
+            new PermissionGrant(Permission.AiSettingsRead, null), new PermissionGrant(Permission.AiSettingsManage, null), new PermissionGrant(Permission.AiCredentialManage, null),
+            new PermissionGrant(Permission.AiConnectivityTest, null), new PermissionGrant(Permission.AiGenerationTest, null));
         cenario.Admin = admin;
 
         // Sem roteiro definido, o tenant recebe uma resposta simples: um teste que não se importa com o modelo não precisa dele.

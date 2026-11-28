@@ -70,6 +70,8 @@ export function IaProvedores({ api, me }: Props) {
 
       {dados && (
         <>
+          <ControleGeral api={api} me={me} dados={dados} aoMudar={carregar} />
+
           <ul className="avisos-ia" aria-label="Avisos da configuração">
             {dados.warnings.map((aviso) => (
               <li key={aviso} role="status" className="aviso">
@@ -90,12 +92,110 @@ export function IaProvedores({ api, me }: Props) {
           {area === 'provedores' && (
             <div className="ia-provedores">
               {provedoresOrdenados(dados.providers).map((p) => (
-                <CartaoDoProvedor key={p.providerId} api={api} me={me} provedor={p} aoMudar={carregar} />
+                <CartaoDoProvedor key={p.providerId} api={api} me={me} provedor={p} iaAtiva={dados.aiEnabled} aoMudar={carregar} />
               ))}
             </div>
           )}
           {area === 'padrao' && <ModeloPadrao api={api} me={me} dados={dados} aoMudar={carregar} />}
         </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * O controle GERAL do atendimento por IA da empresa. Reflete SEMPRE o estado que o servidor devolveu (a alteração só aparece como concluída depois de o servidor confirmar e a tela recarregar). Desativar NÃO suspende a
+ * empresa: as mensagens continuam chegando e o atendimento humano segue; só deixam de existir chamadas de IA e respostas automáticas. A configuração dos provedores, as credenciais e o teste de conexão continuam disponíveis.
+ */
+function ControleGeral({ api, me, dados, aoMudar }: { api: ApiClient; me: CurrentUser; dados: ConfiguracaoDeIa; aoMudar: () => Promise<void> }) {
+  const [confirmando, setConfirmando] = useState<'desativar' | 'reativar' | null>(null);
+  const [trabalhando, setTrabalhando] = useState(false);
+  const [mensagem, setMensagem] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(null);
+  const podeAlterar = podeDeIa(me, 'AiSettingsManage');
+  const bloqueada = dados.status === 'Blocked';
+  const ativada = dados.aiEnabled;
+
+  async function aplicar(ativar: boolean) {
+    setTrabalhando(true);
+    setMensagem(null);
+    try {
+      const r = await api.definirIaAtiva(ativar);
+      await aoMudar();
+      setConfirmando(null);
+      setMensagem({ tipo: 'ok', texto: r.aiEnabled ? 'IA reativada (confirmado pelo servidor). Só as mensagens novas serão atendidas por ela.' : 'IA desativada (confirmado pelo servidor). As mensagens continuam chegando e vão ao atendimento humano.' });
+    } catch (falha) {
+      setMensagem({ tipo: 'erro', texto: mensagemDeErroDeIa(falha) });
+      void aoMudar();
+    } finally {
+      setTrabalhando(false);
+    }
+  }
+
+  return (
+    <section className="ia-controle" aria-label="Atendimento por inteligência artificial">
+      <h3>Atendimento por inteligência artificial</h3>
+      <p>
+        <strong>Estado:</strong> {bloqueada ? 'Bloqueada pela plataforma' : ativada ? 'Ativada' : 'Desativada'}
+      </p>
+      <p className="discreto">
+        {ativada
+          ? 'A IA atende as mensagens novas dos clientes com o provedor e o modelo padrão.'
+          : 'Nenhuma resposta automática nem chamada de IA acontece. As mensagens dos clientes continuam chegando, ficam preservadas e vão para o atendimento humano. Desativar não suspende a empresa.'}
+      </p>
+
+      {mensagem && (
+        <p role={mensagem.tipo === 'erro' ? 'alert' : 'status'} className={mensagem.tipo === 'erro' ? 'erro-campo' : 'aviso'}>
+          {mensagem.texto}
+        </p>
+      )}
+
+      {!dados.configured && <p className="discreto">Escolha o provedor e o modelo padrão (aba Modelo padrão) para poder ativar ou desativar a IA.</p>}
+      {bloqueada && <p className="discreto">A plataforma bloqueou a IA desta empresa: só a plataforma a reabilita.</p>}
+
+      {podeAlterar && dados.configured && !bloqueada && confirmando === null && (
+        <div className="acoes">
+          <button type="button" className="btn btn-primario" disabled={trabalhando} onClick={() => setConfirmando(ativada ? 'desativar' : 'reativar')}>
+            {ativada ? 'Desativar a IA' : 'Reativar a IA'}
+          </button>
+        </div>
+      )}
+      {!podeAlterar && <p className="discreto">Você pode consultar o estado, mas não alterá-lo (falta a permissão de gerir a configuração de IA).</p>}
+
+      {confirmando === 'desativar' && (
+        <div role="alertdialog" aria-label="Confirmar desativação da IA" className="revisao-formulario">
+          <p>Desativar o atendimento por IA desta empresa?</p>
+          <ul>
+            <li>Não haverá novas chamadas de IA nem respostas automáticas; as conversas novas vão ao atendimento humano.</li>
+            <li>Respostas geradas e ainda não enviadas são descartadas; uma chamada já iniciada não pode ser cancelada e seu consumo fica registrado.</li>
+            <li>Credenciais, provedor e modelo padrão são preservados; você continua configurando os provedores e testando a conexão.</li>
+          </ul>
+          <div className="acoes">
+            <button type="button" className="btn btn-primario" disabled={trabalhando} onClick={() => void aplicar(false)}>
+              {trabalhando ? 'Desativando...' : 'Confirmar desativação'}
+            </button>
+            <button type="button" className="btn" disabled={trabalhando} onClick={() => setConfirmando(null)}>
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+      {confirmando === 'reativar' && (
+        <div role="alertdialog" aria-label="Confirmar reativação da IA" className="revisao-formulario">
+          <p>Reativar o atendimento por IA desta empresa?</p>
+          <ul>
+            <li>Só as mensagens recebidas DEPOIS da reativação são atendidas pela IA.</li>
+            <li>As mensagens do período desativado e as respostas suprimidas não são reprocessadas nem enviadas.</li>
+            <li>Conversas que já estão com um atendente continuam com ele.</li>
+          </ul>
+          <div className="acoes">
+            <button type="button" className="btn btn-primario" disabled={trabalhando} onClick={() => void aplicar(true)}>
+              {trabalhando ? 'Reativando...' : 'Confirmar reativação'}
+            </button>
+            <button type="button" className="btn" disabled={trabalhando} onClick={() => setConfirmando(null)}>
+              Cancelar
+            </button>
+          </div>
+        </div>
       )}
     </section>
   );
@@ -151,7 +251,7 @@ function EstadosDoOllama({ modelo }: { modelo: ModeloDeIa }) {
   );
 }
 
-function CartaoDoProvedor({ api, me, provedor, aoMudar }: { api: ApiClient; me: CurrentUser; provedor: ProvedorDeIa; aoMudar: () => Promise<void> }) {
+function CartaoDoProvedor({ api, me, provedor, iaAtiva, aoMudar }: { api: ApiClient; me: CurrentUser; provedor: ProvedorDeIa; iaAtiva: boolean; aoMudar: () => Promise<void> }) {
   const nome = rotuloDoProvedor(provedor.providerId);
   const [formulario, setFormulario] = useState<'nenhum' | 'credencial' | 'remocao' | 'geracao'>('nenhum');
   const [chave, setChave] = useState('');
@@ -320,11 +420,18 @@ function CartaoDoProvedor({ api, me, provedor, aoMudar }: { api: ApiClient; me: 
           </button>
         )}
         {podeGeracao && formulario === 'nenhum' && (
-          <button type="button" className="btn" disabled={trabalhando || semCredencial || provedor.models.length === 0} onClick={() => setFormulario('geracao')}>
+          <button
+            type="button"
+            className="btn"
+            disabled={trabalhando || semCredencial || provedor.models.length === 0 || !iaAtiva}
+            title={iaAtiva ? undefined : 'A IA da empresa está desativada'}
+            onClick={() => setFormulario('geracao')}
+          >
             Testar geração
           </button>
         )}
       </div>
+      {podeGeracao && !iaAtiva && <p className="discreto">Teste de geração indisponível: a IA da empresa está desativada. O teste de conexão e a configuração do provedor continuam disponíveis.</p>}
       {podeConectividade && !provedor.connectivityCheckSupported && <p className="discreto">Este provedor não tem verificação de conexão sem geração de texto.</p>}
 
       {(podeConectividade || podeGeracao) && provedor.models.length > 1 && (

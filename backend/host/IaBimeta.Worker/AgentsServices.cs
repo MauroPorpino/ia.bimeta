@@ -152,7 +152,7 @@ internal sealed class AgentsReconciler
                     continue; // empresa suspensa: o reconciliador não cria turnos
                 }
 
-                criados += await ReconcileTenantAsync(escopo.ServiceProvider, estado.OperationalSince, cancellationToken);
+                criados += await ReconcileTenantAsync(escopo.ServiceProvider, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -168,7 +168,7 @@ internal sealed class AgentsReconciler
         return criados;
     }
 
-    private async Task<int> ReconcileTenantAsync(IServiceProvider servicos, DateTimeOffset? operationalSince, CancellationToken cancellationToken)
+    private async Task<int> ReconcileTenantAsync(IServiceProvider servicos, CancellationToken cancellationToken)
     {
         var limite = _clock.GetUtcNow() - _options.ReconcileMinimumAge;
         var sessoes = await servicos.GetRequiredService<IConversationQueries>()
@@ -176,7 +176,7 @@ internal sealed class AgentsReconciler
         var agendador = servicos.GetRequiredService<TurnScheduler>();
 
         var criados = 0;
-        foreach (var sessao in sessoes.Items.Where(s => s.HandlingMode == HandlingMode.AiAutonomous && s.LastInboundSeq > s.AnsweredThroughSeq && s.LastMessageAt <= limite && (operationalSince is not { } desde || s.LastMessageAt >= desde))) // mensagem anterior à reativação (suspensão ou antes) não é reprocessada
+        foreach (var sessao in sessoes.Items.Where(s => s.HandlingMode == HandlingMode.AiAutonomous && s.LastInboundSeq > s.AnsweredThroughSeq && s.LastMessageAt <= limite)) // o corte da suspensão e o da IA são aplicados pelo agendador, sobre o ReceivedAt da entrada pendente efetiva (não sobre LastMessageAt, que as saídas também atualizam)
         {
             try
             {

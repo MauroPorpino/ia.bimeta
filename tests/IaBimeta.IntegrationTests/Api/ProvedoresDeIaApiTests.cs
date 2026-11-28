@@ -75,6 +75,7 @@ public sealed class ProvedoresDeIaApiTests(PostgresFixture banco)
     [
         (HttpMethod.Get, "/ai/settings", null),
         (HttpMethod.Put, "/ai/settings/default", new { providerId = "ollama", modelId = "qwen3:4b" }),
+        (HttpMethod.Put, "/ai/settings/enabled", new { enabled = false }),
         (HttpMethod.Put, "/ai/providers/anthropic/credential", new { apiKey = "x" }),
         (HttpMethod.Delete, "/ai/providers/anthropic/credential", null),
         (HttpMethod.Post, "/ai/providers/anthropic/connectivity-test", new { modelId = "claude-haiku-5-5" }),
@@ -156,6 +157,37 @@ public sealed class ProvedoresDeIaApiTests(PostgresFixture banco)
         {
             Assert.Equal(HttpStatusCode.NotFound, (await ChamarAsync(e, a.Admin, HttpMethod.Put, caminho, new { value = "x" })).Status);
         }
+    }
+
+    [Fact]
+    public async Task O_administrador_ativa_e_desativa_a_IA_pela_API_e_a_consulta_reflete_o_estado_gravado()
+    {
+        await using var e = await IniciarAsync("piaonoff");
+        var a = await ProvisionarAsync(e);
+
+        var inicial = await ChamarAsync(e, a.Admin, HttpMethod.Get, "/ai/settings");
+        Assert.True((bool)inicial.Corpo!["aiEnabled"]!);
+
+        var desativar = await ChamarAsync(e, a.Admin, HttpMethod.Put, "/ai/settings/enabled", new { enabled = false, tenantId = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.OK, desativar.Status);
+        Assert.False((bool)desativar.Corpo!["aiEnabled"]!);
+        Assert.Equal("Disabled", (string?)desativar.Corpo["status"]);
+        Assert.True((bool)desativar.Corpo["changed"]!);
+
+        var consulta = await ChamarAsync(e, a.Admin, HttpMethod.Get, "/ai/settings");
+        Assert.False((bool)consulta.Corpo!["aiEnabled"]!);
+        Assert.Equal("openai", (string?)consulta.Corpo["defaultProviderId"]); // o padrão foi preservado
+
+        // O atendente não altera nem consulta; o teste de geração é recusado com a IA desativada e o de conectividade segue permitido.
+        Assert.Equal(HttpStatusCode.Forbidden, (await ChamarAsync(e, a.Atendente, HttpMethod.Put, "/ai/settings/enabled", new { enabled = true })).Status);
+        var geracao = await ChamarAsync(e, a.Admin, HttpMethod.Post, "/ai/providers/openai/generation-test", new { modelId = EnsaioDeIa.ModeloDoEnsaio, confirmed = true });
+        Assert.Equal(HttpStatusCode.Conflict, geracao.Status);
+        Assert.Equal("ai-disabled", (string?)geracao.Corpo!["code"]);
+        Assert.Equal(HttpStatusCode.OK, (await ChamarAsync(e, a.Admin, HttpMethod.Post, "/ai/providers/openai/connectivity-test", new { modelId = EnsaioDeIa.ModeloDoEnsaio })).Status);
+
+        var reativar = await ChamarAsync(e, a.Admin, HttpMethod.Put, "/ai/settings/enabled", new { enabled = true });
+        Assert.True((bool)reativar.Corpo!["aiEnabled"]!);
+        Assert.NotNull(reativar.Corpo["enabledSince"]);
     }
 
     [Fact]

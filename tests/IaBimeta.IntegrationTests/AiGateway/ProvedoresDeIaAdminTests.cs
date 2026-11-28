@@ -160,8 +160,14 @@ public sealed class ProvedoresDeIaAdminTests(PostgresFixture banco)
         Assert.Contains("ai-gateway.connectivity.test", recusas);
         Assert.Contains("ai-gateway.generation.test", recusas);
 
-        // A permissão ampla de configurar o tenant (que já abrangia a IA) continua valendo.
-        Assert.NotNull(await Executar(a, Como(a, Permission.TenantSettingsManage), s => s.GetSettingsAsync()));
+        // A permissão GENÉRICA de configurar o tenant NÃO substitui as específicas: senão neutralizaria uma restrição individual explícita a elas.
+        var generica = Como(a, Permission.TenantSettingsManage);
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Executar(a, generica, s => s.GetSettingsAsync()));
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Executar(a, generica, s => s.SetDefaultAsync("ollama", ModeloOllama)));
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Executar(a, generica, s => s.SetCredentialAsync("anthropic", Chave())));
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Executar(a, generica, s => s.TestConnectivityAsync("ollama", null)));
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Executar(a, generica, s => s.TestGenerationAsync("ollama", ModeloOllama, true)));
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Executar(a, generica, s => s.SetAiEnabledAsync(false)));
     }
 
     // Credenciais
@@ -390,8 +396,37 @@ public sealed class ProvedoresDeIaAdminTests(PostgresFixture banco)
         banco.ServidorOllama.Padrao = null;
         Assert.True(ollama.Succeeded);
         var linhas = await Ledger(a);
-        Assert.Equal(("ollama", 40, 2), (linhas.Last().ProviderId, linhas.Last().InputTokens, linhas.Last().OutputTokens));
-        Assert.Equal(0m, linhas.Last().EstimatedCost); // ausência de tarifa por token, não de custo operacional
+        var deOllama = Assert.Single(linhas, l => l.ProviderId == "ollama"); // o relógio da fixture é controlado: a ordem por instante não é confiável
+        Assert.Equal(("ollama", 40, 2), (deOllama.ProviderId, deOllama.InputTokens, deOllama.OutputTokens));
+        Assert.Equal(0m, deOllama.EstimatedCost); // ausência de tarifa por token, não de custo operacional
+    }
+
+    // P2-01 (revisão do Codex): só uma geração CONCLUÍDA adequadamente valida o modelo; recusa e truncamento não, e o consumo fica no ledger.
+    [Theory]
+    [InlineData("refusal", "", "Refused", "model-refused")]
+    [InlineData("max_tokens", "Resposta cortada no meio", "Truncated", "output-truncated")]
+    [InlineData("end_turn", "", "Failed", "empty-output")] // o adaptador já trata a saída vazia como falha técnica
+    public async Task O_teste_de_geracao_com_recusa_truncamento_ou_resposta_vazia_nao_valida_o_modelo_e_o_consumo_continua_registrado(string stopReason, string texto, string estadoEsperado, string codigoEsperado)
+    {
+        var a = await NovoAsync(banco, "pia-stop-" + estadoEsperado.ToLowerInvariant()[..3]);
+        var gestor = Como(a, Todas);
+        var chave = Chave();
+        banco.ServidorAnthropic.Definir(chave, (c, _) => Task.FromResult(c.Url.Contains("/models/", StringComparison.Ordinal)
+            ? ModeloAnthropicOk()
+            : ServidorAnthropicSimulado.Sucesso(texto, stopReason: stopReason)));
+        await Executar(a, gestor, s => s.SetCredentialAsync("anthropic", chave));
+
+        var r = await Executar(a, gestor, s => s.TestGenerationAsync("anthropic", ModeloAnthropic, true));
+
+        Assert.False(r.Succeeded);
+        Assert.Equal((estadoEsperado, codigoEsperado), (r.Result.State, r.Result.Code));
+        var linha = Assert.Single(await Ledger(a)); // o consumo efetivo continua registrado
+        Assert.Equal((AiRequestState.Confirmed, AiUsageCertainty.Reported), (linha.State, linha.UsageCertainty));
+
+        // O resultado guardado NÃO confirma o modelo: a tela o mostra como não validado.
+        var v = await Executar(a, gestor, s => s.GetSettingsAsync());
+        var geracao = Provedor(v, "anthropic").Models.Single(m => m.ModelId == ModeloAnthropic).Generation!;
+        Assert.Equal(estadoEsperado, geracao.State);
     }
 
     [Fact]

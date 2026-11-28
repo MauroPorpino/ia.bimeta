@@ -61,6 +61,8 @@ function config(sobrescrever: Partial<ConfiguracaoDeIa> = {}): ConfiguracaoDeIa 
     updatedAt: null,
     warnings: ['no-default'],
     providers: [provedor('ollama'), provedor('anthropic'), provedor('openai')],
+    aiEnabled: true,
+    enabledSince: null,
     ...sobrescrever,
   };
 }
@@ -155,7 +157,7 @@ describe('Configurações → Inteligência artificial: permissões', () => {
     expect(screen.getByRole('button', { name: 'Modelo padrão' })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Modelo padrão' }));
     expect(screen.queryByRole('button', { name: 'Salvar padrão' })).toBeNull();
-    expect(screen.getByText(/falta a permissão de gerir a configuração de IA/)).toBeTruthy();
+    expect(screen.getAllByText(/falta a permissão de gerir a configuração de IA/).length).toBeGreaterThan(0);
   });
 
   it('cada ação aparece só com a sua permissão', async () => {
@@ -309,6 +311,23 @@ describe('Configurações → Inteligência artificial: testes', () => {
     expect(alerta).toMatch(/credencial foi alterada durante o teste/);
   });
 
+  it.each([
+    ['Refused', 'model-refused', /O modelo recusou responder: geração NÃO validada \(claude-haiku-5-5\): o modelo recusou responder/],
+    ['Truncated', 'output-truncated', /Resposta truncada \(incompleta\): geração NÃO validada \(claude-haiku-5-5\): a resposta foi cortada/],
+    ['Inconclusive', 'empty-response', /Resultado inconclusivo \(resposta vazia\): geração NÃO validada \(claude-haiku-5-5\): o modelo não produziu texto/],
+  ])('geração %s não é apresentada como sucesso nem valida o modelo', async (estado, codigo, esperado) => {
+    const resultado = { providerId: 'anthropic', modelId: 'claude-haiku-5-5', succeeded: false, aiRequestId: 'r3', superseded: false, result: diag({ state: estado, code: codigo, inputTokens: 40, outputTokens: 2 }) };
+    renderizar(TODAS, comChave(), { 'POST /ai/providers/anthropic/generation-test': json(resultado) });
+    const c = await cartao('Anthropic');
+    await userEvent.click(within(c).getByRole('button', { name: 'Testar geração' }));
+    await userEvent.click(within(c).getByRole('checkbox'));
+    await userEvent.click(within(c).getByRole('button', { name: 'Executar teste de geração' }));
+
+    const texto = (await within(c).findAllByRole('status')).map((s) => s.textContent).join(' ');
+    expect(texto).toMatch(esperado);
+    expect(texto).not.toMatch(/Geração testada com sucesso/);
+  });
+
   it('sem credencial os testes ficam desabilitados e a falha do servidor vira mensagem clara', async () => {
     renderizar(TODAS, config({ providers: [provedor('openai')] }), { 'POST /ai/providers/openai/connectivity-test': problema(503, 'Indisponível') });
     const c = await cartao('OpenAI');
@@ -391,5 +410,126 @@ describe('Configurações → Inteligência artificial: estados da tela', () => 
     renderizar(TODAS, config());
     await cartao('OpenAI');
     expect(screen.getAllByRole('status')[0]!.textContent).toMatch(/não responde aos clientes e a conversa vai para um atendente/);
+  });
+});
+
+describe('Configurações → Inteligência artificial: controle geral de ativação', () => {
+  const configurada = (extra: Partial<ConfiguracaoDeIa> = {}) =>
+    config({
+      configured: true,
+      defaultProviderId: 'anthropic',
+      defaultModelId: 'claude-haiku-5-5',
+      status: 'Enabled',
+      warnings: [],
+      providers: [provedor('anthropic', { isDefault: true, credential: { required: true, present: true, fingerprint: 'abc', updatedAt: null } }), provedor('ollama')],
+      ...extra,
+    });
+
+  async function controle() {
+    return screen.findByRole('region', { name: 'Atendimento por inteligência artificial' });
+  }
+
+  it('aparece em destaque acima dos provedores, com o estado e a explicação das consequências', async () => {
+    renderizar(TODAS, configurada());
+    const c = await controle();
+
+    expect(within(c).getByText('Estado:').parentElement?.textContent).toMatch(/Ativada/);
+    expect(within(c).getByRole('button', { name: 'Desativar a IA' })).toBeTruthy();
+    const secao = c.compareDocumentPosition(screen.getByRole('article', { name: 'Provedor Anthropic' }));
+    expect(secao & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // vem antes das configurações dos provedores
+  });
+
+  it('exige confirmação antes de desativar, só mostra concluído depois do servidor e recarrega o estado gravado', async () => {
+    let desativada = false;
+    const f = renderizar(TODAS, configurada(), {
+      'GET /ai/settings': () => json(configurada({ aiEnabled: !desativada, status: desativada ? 'Disabled' : 'Enabled' })),
+      'PUT /ai/settings/enabled': () => {
+        desativada = true;
+        return json({ aiEnabled: false, status: 'Disabled', changed: true, enabledSince: null });
+      },
+    });
+    const c = await controle();
+
+    await userEvent.click(within(c).getByRole('button', { name: 'Desativar a IA' }));
+    expect(chamadasDe(f, 'PUT /ai/settings/enabled')).toHaveLength(0); // ainda não alterou
+    expect(within(c).getByRole('alertdialog', { name: 'Confirmar desativação da IA' }).textContent).toMatch(/Não haverá novas chamadas de IA.*atendimento humano/s);
+    expect(within(c).getByText('Estado:').parentElement?.textContent).toMatch(/Ativada/);
+
+    await userEvent.click(within(c).getByRole('button', { name: 'Confirmar desativação' }));
+
+    await waitFor(() => expect(chamadasDe(f, 'PUT /ai/settings/enabled')).toEqual([{ corpo: { enabled: false }, consulta: expect.any(URLSearchParams) }]));
+    expect((await within(c).findByRole('status')).textContent).toMatch(/IA desativada \(confirmado pelo servidor\)/);
+    expect(within(c).getByText('Estado:').parentElement?.textContent).toMatch(/Desativada/);
+    expect(within(c).getByRole('button', { name: 'Reativar a IA' })).toBeTruthy();
+  });
+
+  it('durante a alteração mostra carregamento e mantém o estado anterior até a confirmação do servidor', async () => {
+    let liberar: (r: Response) => void = () => undefined;
+    renderizar(TODAS, configurada(), { 'PUT /ai/settings/enabled': () => new Promise<Response>((resolve) => { liberar = resolve; }) });
+    const c = await controle();
+    await userEvent.click(within(c).getByRole('button', { name: 'Desativar a IA' }));
+    await userEvent.click(within(c).getByRole('button', { name: 'Confirmar desativação' }));
+
+    expect(await within(c).findByRole('button', { name: 'Desativando...' })).toBeTruthy();
+    expect(within(c).getByText('Estado:').parentElement?.textContent).toMatch(/Ativada/); // ainda não foi confirmado
+    expect(within(c).queryByRole('status')).toBeNull();
+    liberar(json({ aiEnabled: false, status: 'Disabled', changed: true, enabledSince: null }));
+  });
+
+  it('numa falha mostra o erro, não apresenta como concluído e mantém o estado do servidor', async () => {
+    renderizar(TODAS, configurada(), { 'PUT /ai/settings/enabled': problema(503, 'Indisponível') });
+    const c = await controle();
+    await userEvent.click(within(c).getByRole('button', { name: 'Desativar a IA' }));
+    await userEvent.click(within(c).getByRole('button', { name: 'Confirmar desativação' }));
+
+    expect((await within(c).findByRole('alert')).textContent).toMatch(/Serviço indisponível/);
+    expect(within(c).queryByText(/confirmado pelo servidor/)).toBeNull();
+    expect(within(c).getByText('Estado:').parentElement?.textContent).toMatch(/Ativada/);
+  });
+
+  it('a interface mostra o estado que o backend devolve, mesmo que ele difira do pedido', async () => {
+    // O servidor confirma "ativada" ao reativar, mas a consulta seguinte diz que está desativada (outra pessoa a desativou): a tela segue a consulta.
+    renderizar(TODAS, configurada({ aiEnabled: false, status: 'Disabled' }), { 'PUT /ai/settings/enabled': json({ aiEnabled: true, status: 'Enabled', changed: true, enabledSince: '2026-11-27T12:00:00Z' }) });
+    const c = await controle();
+    await userEvent.click(within(c).getByRole('button', { name: 'Reativar a IA' }));
+    await userEvent.click(within(c).getByRole('button', { name: 'Confirmar reativação' }));
+    await waitFor(() => expect(within(c).getByText('Estado:').parentElement?.textContent).toMatch(/Desativada/));
+  });
+
+  it('a reativação também exige confirmação e explica que só as mensagens novas são atendidas', async () => {
+    const f = renderizar(TODAS, configurada({ aiEnabled: false, status: 'Disabled' }), { 'PUT /ai/settings/enabled': json({ aiEnabled: true, status: 'Enabled', changed: true, enabledSince: '2026-11-27T12:00:00Z' }) });
+    const c = await controle();
+    await userEvent.click(within(c).getByRole('button', { name: 'Reativar a IA' }));
+
+    expect(chamadasDe(f, 'PUT /ai/settings/enabled')).toHaveLength(0);
+    expect(within(c).getByRole('alertdialog', { name: 'Confirmar reativação da IA' }).textContent).toMatch(/DEPOIS da reativação.*não são reprocessadas/s);
+    await userEvent.click(within(c).getByRole('button', { name: 'Confirmar reativação' }));
+    await waitFor(() => expect(chamadasDe(f, 'PUT /ai/settings/enabled')).toEqual([{ corpo: { enabled: true }, consulta: expect.any(URLSearchParams) }]));
+  });
+
+  it('sem a permissão de alterar o estado fica somente leitura', async () => {
+    renderizar(['AiSettingsRead'], configurada());
+    const c = await controle();
+    expect(within(c).queryByRole('button')).toBeNull();
+    expect(within(c).getByText(/Você pode consultar o estado, mas não alterá-lo/)).toBeTruthy();
+  });
+
+  it('IA bloqueada pela plataforma ou sem padrão configurado não oferece o botão', async () => {
+    renderizar(TODAS, configurada({ aiEnabled: false, status: 'Blocked' }));
+    const c = await controle();
+    expect(within(c).getByText('Estado:').parentElement?.textContent).toMatch(/Bloqueada pela plataforma/);
+    expect(within(c).queryByRole('button')).toBeNull();
+  });
+
+  it('desativada, mantém os provedores e as operações administrativas, desabilita só o teste de geração e explica o motivo', async () => {
+    renderizar(TODAS, configurada({ aiEnabled: false, status: 'Disabled', warnings: ['ai-disabled'] }));
+    const c = await cartao('Anthropic');
+
+    expect(within(c).getByRole('button', { name: 'Testar geração' }).hasAttribute('disabled')).toBe(true);
+    expect(within(c).getByText(/Teste de geração indisponível: a IA da empresa está desativada/)).toBeTruthy();
+    expect(within(c).getByRole('button', { name: 'Testar conexão' }).hasAttribute('disabled')).toBe(false);
+    expect(within(c).getByRole('button', { name: 'Substituir credencial' }).hasAttribute('disabled')).toBe(false);
+    expect(within(c).getByRole('button', { name: 'Remover credencial' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByRole('article', { name: 'Provedor Ollama (IA local)' })).toBeTruthy();
   });
 });

@@ -121,6 +121,12 @@ public sealed class AiTenantSettings : ITenantOwned
 
     public DateTimeOffset UpdatedAt { get; private set; }
 
+    /// <summary>
+    /// O instante da última (re)ativação da IA (transição para <see cref="AiTenantStatus.Enabled"/>), ou nulo se a IA nunca foi desativada. É o corte do atendimento automatizado: o que nasceu antes dele (mensagem, turno, resposta
+    /// pendente) pertence ao período desativado e não é reprocessado nem enviado. NÃO muda ao trocar provedor, modelo ou limites.
+    /// </summary>
+    public DateTimeOffset? EnabledSince { get; private set; }
+
     public Guid? UpdatedBy { get; private set; }
 
     public AiTenantLimitOverrides LimitOverrides =>
@@ -152,7 +158,7 @@ public sealed class AiTenantSettings : ITenantOwned
         Validate(providerId, modelId, status);
         ProviderId = providerId;
         ModelId = modelId;
-        Status = status;
+        ChangeStatus(status, now);
         Touch(now, updatedBy);
     }
 
@@ -163,8 +169,19 @@ public sealed class AiTenantSettings : ITenantOwned
             throw new AiGatewayValidationException("A situação da IA do tenant é desconhecida.");
         }
 
-        Status = status;
+        ChangeStatus(status, now);
         Touch(now, updatedBy);
+    }
+
+    /// <summary>A situação muda; a transição de volta para Habilitada marca o corte da reativação (<see cref="EnabledSince"/>). Repetir a mesma situação não mexe no corte.</summary>
+    private void ChangeStatus(AiTenantStatus status, DateTimeOffset now)
+    {
+        if (status == AiTenantStatus.Enabled && Status != AiTenantStatus.Enabled)
+        {
+            EnabledSince = now;
+        }
+
+        Status = status;
     }
 
     public void SetLimitOverrides(AiTenantLimitOverrides overrides, DateTimeOffset now, Guid? updatedBy)

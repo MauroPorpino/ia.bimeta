@@ -80,7 +80,12 @@ public sealed record AiSettingsView(
     string? Status,
     DateTimeOffset? UpdatedAt,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<AiProviderView> Providers);
+    IReadOnlyList<AiProviderView> Providers,
+    bool AiEnabled = true,
+    DateTimeOffset? EnabledSince = null);
+
+/// <summary>O estado geral da IA do tenant depois da alteração, como o servidor o gravou. <c>Changed</c> é falso quando já estava no estado pedido.</summary>
+public sealed record AiEnabledView(bool AiEnabled, string Status, bool Changed, DateTimeOffset? EnabledSince);
 
 public sealed record AiDefaultSelectionResult(IReadOnlyList<string> Warnings);
 

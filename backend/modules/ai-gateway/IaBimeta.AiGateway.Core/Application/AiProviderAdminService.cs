@@ -125,7 +125,35 @@ public sealed class AiProviderAdminService
             }
         }
 
-        return new AiSettingsView(padrao is not null, padrao?.ProviderId, padrao?.ModelId, padrao?.Status.ToString(), padrao?.UpdatedAt, avisos, providers);
+        return new AiSettingsView(padrao is not null, padrao?.ProviderId, padrao?.ModelId, padrao?.Status.ToString(), padrao?.UpdatedAt, avisos, providers, padrao is null || padrao.Status == AiTenantStatus.Enabled, padrao?.EnabledSince);
+    }
+
+    // Estado geral
+
+    /// <summary>
+    /// ATIVA ou DESATIVA a IA da empresa (Etapa 05, complementação). Reaproveita a situação que já existia em <see cref="AiTenantConfigurationService.SetEnabledAsync"/> e responde o estado que o servidor GRAVOU (a interface só
+    /// mostra "concluído" depois disto). Desativada: nenhuma nova chamada de IA do atendimento (as conversas vão ao atendente), nenhum teste de geração; credenciais, padrão, configuração dos provedores e teste de conectividade
+    /// seguem disponíveis. NÃO é a suspensão da empresa. Plataforma que bloqueou a IA: o tenant não a reativa.
+    /// </summary>
+    public async Task<AiEnabledView> SetAiEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        var contexto = _context.GetRequired();
+        await RequireAsync(contexto, Permission.AiSettingsManage, "ai-gateway.status.set", cancellationToken);
+
+        var atual = await _store.FindSettingsAsync(cancellationToken);
+        if (atual is null)
+        {
+            throw new AiAdminRefusedException(AiAdminRefusalKind.Conflict, "no-default", "Escolha o provedor e o modelo padrão antes de ativar ou desativar a IA.");
+        }
+
+        if (atual.Status == AiTenantStatus.Blocked)
+        {
+            throw new AiAdminRefusedException(AiAdminRefusalKind.Conflict, "ai-blocked", "A IA desta empresa está bloqueada pela plataforma: só a plataforma a reabilita.");
+        }
+
+        var (anterior, novo) = await _configuration.SetEnabledAsync(enabled, cancellationToken);
+        var gravado = await _store.FindSettingsAsync(cancellationToken);
+        return new AiEnabledView(novo == AiTenantStatus.Enabled, novo.ToString(), anterior != novo, gravado?.EnabledSince);
     }
 
     // Padrão
@@ -277,6 +305,14 @@ public sealed class AiProviderAdminService
 
         var (provedor, modelo) = ResolveModel(providerId, modelId, requireModel: true);
         await EnsureOperationalAsync(tenant, cancellationToken);
+
+        // IA desativada pelo administrador (ou bloqueada pela plataforma): o teste de geração não executa (o de conectividade segue permitido).
+        var configurada = await _store.FindSettingsAsync(cancellationToken);
+        if (configurada is not null && configurada.Status != AiTenantStatus.Enabled)
+        {
+            throw new AiAdminRefusedException(AiAdminRefusalKind.Conflict, configurada.Status == AiTenantStatus.Blocked ? "ai-blocked" : "ai-disabled", "A IA desta empresa está desativada: o teste de geração não pode ser executado. O teste de conectividade continua disponível.");
+        }
+
         var (_, marcador) = await ResolveCredentialAsync(tenant, providerId, provedor, cancellationToken, needSecret: false);
         using var vaga = _throttle.Enter(tenant.Value, AiDiagnosticKind.Generation, providerId);
 
@@ -284,10 +320,23 @@ public sealed class AiProviderAdminService
 
         // Falha ANTES de chamar o provedor (limite, suspensão, configuração): não testou o provedor, então não vira "falha do provedor" guardada.
         var chamou = resultado.IsSuccess || resultado.Failure is { Kind: not (AiErrorKind.NotConfigured or AiErrorKind.TenantLimitExceeded) };
-        var estado = resultado.IsSuccess ? "Succeeded" : chamou ? "Failed" : "NotExecuted";
+        // P2-01 (Codex): só uma geração CONCLUÍDA adequadamente (o modelo terminou e produziu texto) valida o modelo. Recusa, truncamento e resposta vazia NÃO são sucesso funcional (o consumo, porém, é real e já está no ledger);
+        // falha técnica segue "Failed"; "NotExecuted" é a que nem chegou ao provedor. A semântica de IsSuccess do contrato (houve completion, sem erro) não muda: a interpretação administrativa é local.
+        var parada = resultado.Completion?.StopReason;
+        var concluida = resultado.IsSuccess && parada == AiStopReason.Completed && !string.IsNullOrWhiteSpace(resultado.Completion!.Text);
+        var estado = !chamou ? "NotExecuted"
+            : concluida ? "Succeeded"
+            : !resultado.IsSuccess ? "Failed"
+            : parada == AiStopReason.Refused ? "Refused"
+            : parada == AiStopReason.Truncated ? "Truncated"
+            : "Inconclusive";
         var superado = await IsSupersededAsync(provedor, providerId, marcador, cancellationToken);
         var previa = resultado.Completion?.Text is { } texto ? (texto.Length > 80 ? texto[..80] : texto) : null;
-        var codigo = resultado.IsSuccess ? null : resultado.Failure?.Code ?? resultado.Failure?.Kind.ToString();
+        var codigo = concluida ? null
+            : !resultado.IsSuccess ? resultado.Failure?.Code ?? resultado.Failure?.Kind.ToString()
+            : estado == "Refused" ? "model-refused"
+            : estado == "Truncated" ? "output-truncated"
+            : "empty-response";
         var entrada = new AiDiagnosticEntry(
             AiDiagnosticKind.Generation, providerId, modelo.ModelId, _clock.GetUtcNow(), estado, codigo, marcador, (long)resultado.Latency.TotalMilliseconds, null, null, null, null,
             resultado.IsSuccess ? resultado.Usage.InputTokens : null, resultado.IsSuccess ? resultado.Usage.OutputTokens : null, resultado.IsSuccess ? nameof(AiUsageCertainty.Reported) : null, previa);
@@ -297,8 +346,8 @@ public sealed class AiProviderAdminService
         }
 
         await _audit.WriteAsync(
-            new AuditEntry("ai-gateway.generation.test", "ai-gateway.provider", AiAudit.Id(providerId, modelo.ModelId), resultado.IsSuccess ? AuditOutcome.Success : AuditOutcome.Failed), cancellationToken);
-        return new AiGenerationTestView(providerId, modelo.ModelId, resultado.IsSuccess, ToView(entrada, marcador, _clock.GetUtcNow())!, resultado.AiRequestId, superado);
+            new AuditEntry("ai-gateway.generation.test", "ai-gateway.provider", AiAudit.Id(providerId, modelo.ModelId), concluida ? AuditOutcome.Success : AuditOutcome.Failed), cancellationToken);
+        return new AiGenerationTestView(providerId, modelo.ModelId, concluida, ToView(entrada, marcador, _clock.GetUtcNow())!, resultado.AiRequestId, superado);
     }
 
     // Auxiliares

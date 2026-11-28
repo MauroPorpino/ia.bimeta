@@ -150,8 +150,9 @@ public sealed class TenantSuspensoTests
     {
         var opcoes = new AgentsOptions();
         relogio = new FakeClock();
+        var relogioLocal = relogio;
         banco = new InMemoryTurnStore(opcoes, relogio);
-        return new TurnScheduler(banco, TestContexts.System(TestContexts.TenantA), opcoes, relogio, porta);
+        return new TurnScheduler(banco, TestContexts.System(TestContexts.TenantA), opcoes, relogio, new IaBimeta.Agents.Tests.ConversasComPendenteFalsas(() => relogioLocal.GetUtcNow()), porta);
     }
 
     [Fact]

@@ -47,6 +47,9 @@ export const ROTULO_DA_CONECTIVIDADE: Record<string, string> = {
 export const ROTULO_DA_GERACAO: Record<string, string> = {
   Succeeded: 'Geração testada com sucesso',
   Failed: 'Falha no teste de geração',
+  Refused: 'O modelo recusou responder: geração NÃO validada',
+  Truncated: 'Resposta truncada (incompleta): geração NÃO validada',
+  Inconclusive: 'Resultado inconclusivo (resposta vazia): geração NÃO validada',
   NotExecuted: 'Teste não executado',
 };
 
@@ -71,6 +74,9 @@ export const ROTULO_DO_CODIGO: Record<string, string> = {
   'credential-invalid-format': 'a credencial não tem formato de chave',
   'tenant-suspended': 'empresa suspensa',
   'credential-missing': 'credencial não cadastrada',
+  'model-refused': 'o modelo recusou responder (o consumo foi registrado)',
+  'output-truncated': 'a resposta foi cortada pelo limite de saída (o consumo foi registrado)',
+  'empty-response': 'o modelo não produziu texto',
   'limit-exceeded': 'limite de uso da empresa',
 };
 
@@ -105,6 +111,9 @@ const MENSAGENS_DE_ERRO: Record<string, string> = {
   'test-in-progress': 'Já existe um teste deste provedor em andamento. Aguarde a conclusão.',
   'rate-limited': 'Muitos testes em pouco tempo. Aguarde um pouco e tente de novo.',
   'secrets-unavailable': 'O armazenamento seguro de credenciais está indisponível neste ambiente. Fale com a BImeta.',
+  'ai-disabled': 'A IA da empresa está desativada: o teste de geração não pode ser executado. O teste de conectividade continua disponível.',
+  'ai-blocked': 'A IA desta empresa está bloqueada pela plataforma: só a plataforma a reabilita.',
+  'no-default': 'Escolha o provedor e o modelo padrão antes de ativar ou desativar a IA.',
   'config-changed': 'A configuração foi alterada por outra pessoa. Os dados foram recarregados: confira e tente de novo.',
 };
 

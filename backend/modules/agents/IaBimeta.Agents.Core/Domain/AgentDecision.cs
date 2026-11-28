@@ -55,6 +55,9 @@ public static class HandoffReasons
     /// <summary>O tenant não tem definição de agente publicada: a IA não responde sem instruções aprovadas.</summary>
     public const string AiNotConfigured = "ai-not-configured";
 
+    /// <summary>Etapa 05: a IA do tenant está DESATIVADA pelo administrador (ou a mensagem pertence ao período desativado): nenhuma resposta automática, a conversa vai ao atendente. Não é falha nem suspensão.</summary>
+    public const string AiDisabled = "ai-disabled";
+
     /// <summary>ADR 0036: a consulta ao sistema da empresa falhou (indisponível, tempo, limite, recusa ou resposta inválida): a IA não improvisa sem o dado e a política é transferir.</summary>
     public const string IntegrationUnavailable = "integration_unavailable";
 }

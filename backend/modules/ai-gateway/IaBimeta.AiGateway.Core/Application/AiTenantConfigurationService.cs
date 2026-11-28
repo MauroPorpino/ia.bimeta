@@ -221,6 +221,38 @@ public sealed class AiTenantConfigurationService
         return true;
     }
 
+    /// <summary>
+    /// ATIVA ou DESATIVA a IA da própria empresa (o mesmo mecanismo de situação que já existia: <see cref="AiTenantStatus.Enabled"/> e <see cref="AiTenantStatus.Disabled"/>; nenhum segundo interruptor). Exige
+    /// <see cref="Permission.AiSettingsManage"/>. NÃO é a suspensão da empresa (da BImeta, que prevalece) nem o bloqueio da IA pela plataforma (que o tenant não reverte). Preserva provedor, modelo, credenciais e limites.
+    /// A ativação marca o corte <see cref="AiTenantSettings.EnabledSince"/>. Repetir o mesmo estado não muda nada nem grava auditoria. A trilha registra o estado anterior e o novo (<c>anterior:novo</c>).
+    /// </summary>
+    /// <returns>O estado anterior e o novo.</returns>
+    /// <exception cref="AiGatewayValidationException">Não há configuração de IA, ou a plataforma bloqueou a IA do tenant.</exception>
+    public async Task<(AiTenantStatus Previous, AiTenantStatus Current)> SetEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        var contexto = _context.GetRequired();
+        AiAccess.Require(contexto, Permission.AiSettingsManage);
+
+        var atual = await _store.FindSettingsAsync(cancellationToken)
+            ?? throw new AiGatewayValidationException("A empresa ainda não tem configuração de IA: escolha o provedor e o modelo padrão primeiro.");
+        if (atual.Status == AiTenantStatus.Blocked)
+        {
+            throw new AiGatewayValidationException("A IA desta empresa está bloqueada pela plataforma: só a plataforma a reabilita.");
+        }
+
+        var anterior = atual.Status;
+        var novo = enabled ? AiTenantStatus.Enabled : AiTenantStatus.Disabled;
+        if (anterior == novo)
+        {
+            return (anterior, novo);
+        }
+
+        atual.SetStatus(novo, _clock.GetUtcNow(), contexto.Principal?.UserId);
+        await _store.SaveSettingsAsync(atual, isNew: false, cancellationToken);
+        await _audit.WriteAsync(new AuditEntry(enabled ? "ai-gateway.status.enable" : "ai-gateway.status.disable", SettingsResource, $"{anterior}:{novo}", AuditOutcome.Success), cancellationToken);
+        return (anterior, novo);
+    }
+
     /// <summary>Operação da PLATAFORMA: define as sobrescritas de limite do tenant (nunca o próprio tenant). Exige um contexto de sistema do tenant em questão.</summary>
     public async Task SetLimitOverridesAsync(AiTenantLimitOverrides overrides, CancellationToken cancellationToken = default)
     {

@@ -3,23 +3,16 @@ using IaBimeta.SharedKernel;
 namespace IaBimeta.AiGateway.Application;
 
 /// <summary>
-/// A autorização das operações de IA do tenant (Etapa 05): a permissão ESPECÍFICA da operação (consultar, gerir o padrão, gerir credenciais, testar conectividade, testar geração) ou a permissão ampla de configurar o tenant
-/// (<see cref="Permission.TenantSettingsManage"/>, que já abrangia a IA antes desta etapa). Todas são de escopo do TENANT e só o administrador do tenant as recebe por padrão. Sem nenhuma, a negação é a da permissão específica.
-/// A interface só decide o que mostrar: esta verificação é a que vale.
+/// A autorização das operações de IA do tenant (Etapa 05): vale SÓ a permissão ESPECÍFICA da operação (consultar, gerir o padrão e o estado geral, gerir credenciais, testar conectividade, testar geração). Todas são de escopo
+/// do TENANT e só o administrador do tenant as recebe por padrão. A permissão genérica <see cref="Permission.TenantSettingsManage"/> NÃO as substitui: se valesse, uma restrição individual explícita a uma permissão
+/// específica seria neutralizada por ela. A interface só decide o que mostrar: esta verificação é a que vale. O contexto de SISTEMA (provisionamento, desenvolvimento) continua autorizado, como em todo o produto.
 /// </summary>
 public static class AiAccess
 {
-    public static bool IsAllowed(RequestContext context, Permission specific) =>
-        context.IsAllowed(specific) || context.IsAllowed(Permission.TenantSettingsManage);
+    public static bool IsAllowed(RequestContext context, Permission specific) => context.IsAllowed(specific);
 
-    /// <exception cref="AccessDeniedException">Nenhuma das duas permissões existe no contexto.</exception>
-    public static void Require(RequestContext context, Permission specific)
-    {
-        if (!IsAllowed(context, specific))
-        {
-            context.Require(specific);
-        }
-    }
+    /// <exception cref="AccessDeniedException">A permissão específica não existe no contexto.</exception>
+    public static void Require(RequestContext context, Permission specific) => context.Require(specific);
 }
 
 /// <summary>O identificador de recurso da auditoria de IA: <c>provedor:modelo</c> (ou <c>provedor:credencial</c>), só com os caracteres que a trilha aceita e no máximo 100. Nunca traz segredo.</summary>

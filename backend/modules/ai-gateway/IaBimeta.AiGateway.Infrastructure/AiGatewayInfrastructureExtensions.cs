@@ -2,6 +2,7 @@ using IaBimeta.AiGateway.Application;
 using IaBimeta.AiGateway.Contracts;
 using IaBimeta.AiGateway.Contracts.Ports;
 using IaBimeta.AiGateway.Domain;
+using IaBimeta.SharedKernel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -118,6 +119,7 @@ public static class AiGatewayInfrastructureExtensions
         services.AddSingleton<AiDiagnosticStore>();
         services.AddSingleton<AiDiagnosticThrottle>();
         services.AddScoped<AiProviderAdminService>();
+        services.AddScoped<ITenantAiGate, TenantAiGate>();
         services.AddScoped<AiGatewayService>();
         services.AddScoped<IAiGateway>(provider => provider.GetRequiredService<AiGatewayService>());
 

@@ -22,6 +22,7 @@ public interface IOutboundDispatchQueries
 /// <param name="Attachment">O arquivo que o atendente enviou (imagem, áudio ou documento; ADR 0031), se a mensagem é de mídia e o arquivo ainda está guardado; nulo na mensagem de texto. Uma mensagem de mídia SEM este dado
 /// (<see cref="Kind"/> de mídia) é a de um arquivo que já não existe: o Sender não a envia.</param>
 /// <param name="Kind">O tipo da mensagem (texto, imagem, áudio ou documento).</param>
+/// <param name="ReplyKind">Só nas respostas da IA: gerada pelo modelo ou determinística (aviso, texto aprovado). Permite ao Sender suprimir a resposta GERADA que pertence ao período em que a IA do tenant está desativada.</param>
 public sealed record OutboundDispatchView(
     Guid MessageId,
     Guid SessionId,
@@ -32,7 +33,8 @@ public sealed record OutboundDispatchView(
     DeliveryState? DeliveryState,
     ChannelData? ChannelData = null,
     OutboundAttachmentInfo? Attachment = null,
-    MessageKind Kind = MessageKind.Text);
+    MessageKind Kind = MessageKind.Text,
+    ReplyKind? ReplyKind = null);
 
 /// <summary>
 /// A leitura do CONTEÚDO do arquivo de uma mensagem de saída, para o Sender subir ao provedor (ADR 0031). Só o contexto de SISTEMA a chama; o tenant é o do contexto confiável; só devolve o arquivo de uma mensagem

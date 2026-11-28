@@ -50,6 +50,7 @@ internal sealed class AiTenantSettingsConfiguration : IEntityTypeConfiguration<A
         builder.Property(s => s.CreatedAt).HasColumnName("created_at");
         builder.Property(s => s.UpdatedAt).HasColumnName("updated_at");
         builder.Property(s => s.UpdatedBy).HasColumnName("updated_by");
+        builder.Property(s => s.EnabledSince).HasColumnName("ai_enabled_since");
         builder.Ignore(s => s.LimitOverrides);
 
         // Uma configuração por tenant.

@@ -16,6 +16,9 @@ public sealed record SetCredentialBody(string? ApiKey)
     public override string ToString() => "SetCredentialBody { ApiKey = [oculto] }";
 }
 
+/// <summary>O estado geral da IA do tenant: ativada (true) ou desativada (false). O tenant vem da sessão.</summary>
+public sealed record SetAiEnabledBody(bool Enabled);
+
 public sealed record ConnectivityTestBody(string? ModelId);
 
 public sealed record GenerationTestBody(string? ModelId, bool Confirmed);
@@ -32,6 +35,8 @@ public static class AiProviderEndpoints
         var grupo = app.MapGroup("/ai").AddEndpointFilter(TratarErrosDeIa);
 
         grupo.MapGet("/settings", async (AiProviderAdminService servico, CancellationToken ct) => Results.Ok(await servico.GetSettingsAsync(ct)));
+
+        grupo.MapPut("/settings/enabled", async (SetAiEnabledBody corpo, AiProviderAdminService servico, CancellationToken ct) => Results.Ok(await servico.SetAiEnabledAsync(corpo.Enabled, ct)));
 
         grupo.MapPut("/settings/default", async (SetDefaultBody corpo, AiProviderAdminService servico, CancellationToken ct) =>
             Results.Ok(await servico.SetDefaultAsync(corpo.ProviderId ?? string.Empty, corpo.ModelId ?? string.Empty, ct)));

@@ -78,6 +78,7 @@ internal sealed class OutboundDispatchReader : IOutboundDispatchReader
             linha.mensagem.DeliveryState,
             linha.mensagem.ChannelData,
             arquivo,
-            linha.mensagem.Kind);
+            linha.mensagem.Kind,
+            linha.mensagem.ReplyKind);
     }
 }

@@ -33,7 +33,8 @@ public sealed class AiGatewayConfigurationIntegrationTests(PostgresFixture banco
         public TenantId Id => Info.TenantId;
 
         /// <summary>Um usuário do tenant que gere as configurações (nunca tem SystemOperation).</summary>
-        public RequestContext Admin => PostgresFixture.ContextoDeUsuario(Info, Guid.NewGuid(), Gerir);
+        public RequestContext Admin => PostgresFixture.ContextoDeUsuario(
+            Info, Guid.NewGuid(), Gerir, new PermissionGrant(Permission.AiSettingsRead, null), new PermissionGrant(Permission.AiSettingsManage, null), new PermissionGrant(Permission.AiCredentialManage, null));
 
         /// <summary>Um usuário do tenant SEM a permissão de gerir configurações.</summary>
         public RequestContext SemPermissao => PostgresFixture.ContextoDeUsuario(Info, Guid.NewGuid(), new PermissionGrant(Permission.ConversationRead, null));

@@ -59,6 +59,7 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
     private readonly ChannelSendingOptions _sending;
     private readonly IAuditWriter _audit;
     private readonly TimeProvider _clock;
+    private readonly ITenantAiGate? _aiGate;
 
     public OutboundMessageRequestedHandler(
         IOutboundDispatchQueries dispatch,
@@ -72,9 +73,11 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
         ChannelSendingOptions sending,
         IAuditWriter audit,
         TimeProvider clock,
-        ITenantOperationGate? operationGate = null)
+        ITenantOperationGate? operationGate = null,
+        ITenantAiGate? aiGate = null)
     {
         _gate = operationGate;
+        _aiGate = aiGate;
         _audit = audit;
         _dispatch = dispatch;
         _files = files;
@@ -161,6 +164,17 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
         if (visao is null)
         {
             return await FailAsync(mensagem, "message-not-found", cancellationToken);
+        }
+
+        // Etapa 05: a resposta GERADA pela IA que ainda não saiu e pertence ao período em que a IA do tenant está DESATIVADA (ou anterior à última reativação) é SUPRIMIDA: falha visível e definitiva, sem nenhuma chamada ao
+        // provedor; o atendente decide (RequestResend). O aviso de transferência e os textos aprovados (determinísticos) não são suprimidos. Uma mensagem que o provedor já recebeu não é cancelada.
+        if (_aiGate is not null && visao.Author == MessageAuthor.Ai && visao.ReplyKind == ReplyKind.Generated)
+        {
+            var estadoDaIa = await _aiGate.GetAsync(envelope.TenantId, cancellationToken);
+            if (!estadoDaIa.IsEnabled || (estadoDaIa.EnabledSince is { } ativadaEm && envelope.OccurredAt < ativadaEm))
+            {
+                return await FailAsync(mensagem, "ai-disabled", cancellationToken);
+            }
         }
 
         // A mensagem de ARQUIVO (ADR 0031) vai pelo mesmo caminho: sem o arquivo (o prazo de guarda venceu) ela falha de forma visível, sem gastar ficha, tentativa nem chamada; a de texto precisa do texto.
@@ -300,6 +314,37 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
                 mensagem.RevertAttempt(_clock.GetUtcNow());
                 await _store.SaveAsync(cancellationToken);
                 return suspensa ? HandlerResult.Defer(TimeSpan.FromMinutes(2), "tenant-suspended") : await FailAsync(mensagem, "tenant-suspended", cancellationToken);
+            }
+        }
+
+        // Etapa 05 (P1-02 do Codex): a mesma admissão FINAL vale para a resposta GERADA pela IA. A verificação inicial (acima) pode ter sido atravessada por uma desativação (ou por uma desativação seguida de reativação) durante a
+        // espera de vazão ou as gravações preparatórias. Reconsulta o estado PERSISTIDO da IA e o corte da última reativação, depois de todas as gravações e imediatamente antes de invocar o adaptador. Desativada, ou
+        // pedida antes do corte: a tentativa que não aconteceu é desfeita (não é contabilizada), a mensagem falha de forma visível e definitiva (`ai-disabled`) e nunca é reenviada sozinha. Sem leitura do estado (falha fechada):
+        // a tentativa é desfeita e a entrega é adiada, nunca enviada. Textos humanos, avisos determinísticos e textos aprovados não passam por aqui. Admitida antes da desativação, a chamada pode concluir.
+        if (_aiGate is not null && visao.Author == MessageAuthor.Ai && visao.ReplyKind == ReplyKind.Generated)
+        {
+            TenantAiState? estadoDaIaFinal;
+            try
+            {
+                estadoDaIaFinal = await _aiGate.GetAsync(envelope.TenantId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                estadoDaIaFinal = null;
+            }
+
+            if (estadoDaIaFinal is null)
+            {
+                mensagem.RevertAttempt(_clock.GetUtcNow());
+                await _store.SaveAsync(cancellationToken);
+                return HandlerResult.Defer(TimeSpan.FromMinutes(1), "ai-state-unavailable");
+            }
+
+            if (!estadoDaIaFinal.IsEnabled || (estadoDaIaFinal.EnabledSince is { } ativadaEmFinal && envelope.OccurredAt < ativadaEmFinal))
+            {
+                mensagem.RevertAttempt(_clock.GetUtcNow());
+                await _store.SaveAsync(cancellationToken);
+                return await FailAsync(mensagem, "ai-disabled", cancellationToken);
             }
         }
 

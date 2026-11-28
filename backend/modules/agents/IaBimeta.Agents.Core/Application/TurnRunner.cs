@@ -74,6 +74,7 @@ public sealed class TurnRunner
     private readonly ISemanticDecisionRecorder? _semanticDecisions;
     private readonly IntegrationLookupService? _lookups;
     private readonly ITenantOperationGate? _gate;
+    private readonly ITenantAiGate? _aiGate;
 
     public TurnRunner(
         IAiTurnStore store,
@@ -88,9 +89,11 @@ public sealed class TurnRunner
         ISemanticAnswerSettingsStore? semanticSettings = null,
         ISemanticDecisionRecorder? semanticDecisions = null,
         IntegrationLookupService? lookups = null,
-        ITenantOperationGate? operationGate = null)
+        ITenantOperationGate? operationGate = null,
+        ITenantAiGate? aiGate = null)
     {
         _gate = operationGate;
+        _aiGate = aiGate;
         _lookups = lookups;
         _search = search;
         _semanticSettings = semanticSettings;
@@ -178,6 +181,13 @@ public sealed class TurnRunner
         {
             await EndConversationTurnAsync(turno, concessao, TurnEndReason.Discarded);
             return await DiscardAsync(turno, lane, "nothing-pending");
+        }
+
+        // Etapa 05: a IA do tenant DESATIVADA (ou a mensagem pertence ao período desativado, anterior à última reativação): nenhuma resposta automática, nem a direta do FAQ nem a por similaridade nem a do modelo. A
+        // conversa vai ao atendente pelo mecanismo existente de handoff (com o aviso aprovado do tenant); nada é deixado sem tratamento só porque a IA está desativada. A suspensão da empresa (acima) prevalece.
+        if (await IsAiBlockedAsync(turno, ct))
+        {
+            return await HandoffFlowAsync(turno, lane, concessao, snapshot, await _definitions.GetPublishedAsync(ct), HandoffReasons.AiDisabled, "ai-disabled", failure: false, ct);
         }
 
         // MED-1 e MED-2: o modelo nunca vê conteúdo que não está pronto. Dentro do prazo adicional o turno espera; vencido, vale a política do tipo, ao grupo inteiro.
@@ -285,6 +295,12 @@ public sealed class TurnRunner
                 return await FailPermanentlyAsync(turno, lane, "model-refused", concessao, snapshot, definicao, ct);
             case AiStopReason.Truncated:
                 return await FailAttemptAsync(turno, lane, "output-truncated", concessao, snapshot, definicao);
+        }
+
+        // Etapa 05: a IA foi desativada DURANTE a chamada (o consumo já está no ledger): a resposta gerada é SUPRIMIDA, não vira mensagem, e a conversa vai ao atendente. Não se promete cancelar a chamada já iniciada.
+        if (await IsAiBlockedAsync(turno, ct))
+        {
+            return await HandoffFlowAsync(turno, lane, concessao, snapshot, definicao, HandoffReasons.AiDisabled, "ai-disabled-suppressed", failure: false, ct);
         }
 
         AgentDecision? decisao;
@@ -647,6 +663,18 @@ public sealed class TurnRunner
     /// humano ao ContactCenter com o <c>TurnId</c> como chave de idempotência.
     /// </summary>
     /// <summary>O aviso de transferência do motivo: para `integration_unavailable` (ADR 0036), o aviso específico do tenant, se houver; senão o aviso de transferência de sempre (retorno seguro).</summary>
+    /// <summary>A IA do tenant está desativada, ou o turno pertence ao período desativado (a mensagem chegou antes da última reativação)? Sem a porta, nunca bloqueia.</summary>
+    private async Task<bool> IsAiBlockedAsync(AiTurn turno, CancellationToken ct)
+    {
+        if (_aiGate is null)
+        {
+            return false;
+        }
+
+        var ia = await _aiGate.GetAsync(turno.TenantId, ct);
+        return !ia.IsEnabled || (ia.EnabledSince is { } corte && turno.LastReceivedAt < corte);
+    }
+
     internal static string? NoticeFor(AgentDefinitionContent? definicao, string reason) =>
         reason == HandoffReasons.IntegrationUnavailable && !string.IsNullOrWhiteSpace(definicao?.IntegrationUnavailableNoticeText)
             ? definicao.IntegrationUnavailableNoticeText

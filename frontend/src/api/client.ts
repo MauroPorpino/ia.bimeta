@@ -75,6 +75,7 @@ import type {
   SemanticSettings,
   SemanticSettingsRequest,
   ConfiguracaoDeIa,
+  EstadoDaIa,
   ResultadoDaEscolhaDoPadrao,
   ResultadoDaRemocaoDeCredencial,
   TesteDeConectividade,
@@ -504,6 +505,7 @@ export function createApi(opcoes: ApiOptions = {}) {
 
     // ---- Configurações → Inteligência artificial (Etapa 05). A chave só SAI daqui (PUT) e nunca volta; o tenant vem da sessão. Salvar o padrão não chama o provedor; os testes são operações à parte.
     obterConfiguracaoDeIa: () => requisitar<ConfiguracaoDeIa>('GET', '/ai/settings'),
+    definirIaAtiva: (enabled: boolean) => requisitar<EstadoDaIa>('PUT', '/ai/settings/enabled', { corpo: { enabled } }),
     escolherPadraoDeIa: (providerId: string, modelId: string) => requisitar<ResultadoDaEscolhaDoPadrao>('PUT', '/ai/settings/default', { corpo: { providerId, modelId } }),
     salvarCredencialDeIa: (providerId: string, apiKey: string) => requisitar<void>('PUT', `/ai/providers/${encodeURIComponent(providerId)}/credential`, { corpo: { apiKey } }),
     removerCredencialDeIa: (providerId: string) => requisitar<ResultadoDaRemocaoDeCredencial>('DELETE', `/ai/providers/${encodeURIComponent(providerId)}/credential`),
