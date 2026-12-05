@@ -442,6 +442,12 @@ namespace IaBimeta.Conversations.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("received_at");
 
+                    b.Property<bool>("ReceivedWhileStructureBlocked")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("received_while_structure_blocked");
+
                     b.Property<short?>("ReplyKind")
                         .HasColumnType("smallint")
                         .HasColumnName("reply_kind");

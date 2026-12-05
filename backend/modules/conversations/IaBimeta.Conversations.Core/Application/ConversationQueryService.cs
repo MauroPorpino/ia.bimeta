@@ -26,7 +26,7 @@ public sealed class ConversationQueryService : IConversationQueries
         var contexto = _context.GetRequired();
 
         var linha = await _store.FindSessionAsync(sessionId, cancellationToken);
-        return linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId)
+        return linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId, linha.Session.BusinessUnitId, linha.Session.DepartmentId)
             ? null
             : linha.ToView();
     }
@@ -46,7 +46,7 @@ public sealed class ConversationQueryService : IConversationQueries
         }
 
         // Uma a mais que o pedido: se vier, há próxima página.
-        var linhas = await _store.ListSessionsAsync(new SessionListFilter(visiveis, query.Status, depois, take + 1), cancellationToken);
+        var linhas = await _store.ListSessionsAsync(new SessionListFilter(visiveis, query.Status, depois, take + 1, StructureScope.Of(contexto)), cancellationToken);
         var pagina = linhas.Take(take).ToList();
         var proximo = linhas.Count > take ? CursorCodec.Encode(new SessionCursor(pagina[^1].Session.LastMessageAt, pagina[^1].Session.Id)) : null;
         return new Page<SessionView>(pagina.Select(l => l.ToView()).ToList(), proximo);
@@ -64,7 +64,7 @@ public sealed class ConversationQueryService : IConversationQueries
         }
 
         var linha = await _store.FindSessionAsync(query.SessionId, cancellationToken);
-        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId))
+        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId, linha.Session.BusinessUnitId, linha.Session.DepartmentId))
         {
             return null;
         }
@@ -87,7 +87,7 @@ public sealed class ConversationQueryService : IConversationQueries
         var contexto = _context.GetRequired();
 
         var linha = await _store.FindSessionAsync(sessionId, cancellationToken);
-        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId))
+        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId, linha.Session.BusinessUnitId, linha.Session.DepartmentId))
         {
             return null;
         }
@@ -107,7 +107,7 @@ public sealed class ConversationQueryService : IConversationQueries
         var contexto = _context.GetRequired();
 
         var linha = await _store.FindSessionAsync(sessionId, cancellationToken);
-        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId))
+        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId, linha.Session.BusinessUnitId, linha.Session.DepartmentId))
         {
             return null;
         }
@@ -135,7 +135,7 @@ public sealed class ConversationQueryService : IConversationQueries
 
         // Sessão inexistente, de outro tenant ou fora do alcance do contexto: o efeito também "não existe" (TEN-2). Nada é escrito nem travado.
         var linha = await _store.FindSessionAsync(query.SessionId, cancellationToken);
-        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId))
+        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId, linha.Session.BusinessUnitId, linha.Session.DepartmentId))
         {
             return new EffectView(EffectOutcome.NotFound);
         }

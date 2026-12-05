@@ -271,6 +271,9 @@ export function ConversationPanel({
   const aguardando = item?.status === 'Waiting';
   // A entrada na fila é operação do SISTEMA (a transferência da IA): nada para o atendente repetir, e assumir agora seria recusado.
   const entrandoNaFila = item?.pending?.kind === 'Enter';
+  // H06-UI-05: quem acompanha o atendimento (supervisão) mas não é atendente da fila vê "Assumir" desabilitado, com o motivo. Só apresentação: o backend recusa de qualquer forma; `canClaim` ausente = desconhecido (continua habilitado).
+  const soAcompanha = item?.canClaim === false;
+  const motivoDoAssumir = entrandoNaFila ? 'A conversa ainda está entrando na fila.' : soAcompanha ? 'Você acompanha este atendimento, mas só atendentes da fila podem assumi-lo.' : undefined;
   const nome = nomeDoContato ?? rotuloSemNome(itemId);
   const alertaDeEnvio = alertaDoNumero(alertasDeEnvio, mensagens[mensagens.length - 1]?.channelInstanceId);
   const temTextoGuardado = texto.trim() !== '';
@@ -451,6 +454,7 @@ export function ConversationPanel({
         <div className="conversa-titulo">
           <h2>{nome}</h2>
           {item && <p className="discreto">{situacaoDoItem(item, me.id)}</p>}
+          {aguardando && motivoDoAssumir && <p id="motivo-assumir" className="discreto">{motivoDoAssumir}</p>}
           {item && item.deliveryFailures > 0 && (
             <p className="aviso-falha" role="alert">
               {item.deliveryFailures === 1 ? 'Uma mensagem não foi enviada ao cliente.' : `${item.deliveryFailures} mensagens não foram enviadas ao cliente.`} Responda de novo.
@@ -463,8 +467,9 @@ export function ConversationPanel({
             <button
               type="button"
               className="btn btn-primario"
-              disabled={ocupado !== null || entrandoNaFila}
-              title={entrandoNaFila ? 'A conversa ainda está entrando na fila.' : undefined}
+              disabled={ocupado !== null || entrandoNaFila || soAcompanha}
+              title={motivoDoAssumir}
+              aria-describedby={motivoDoAssumir ? 'motivo-assumir' : undefined}
               onClick={() => void executar('claim', () => api.assumir(itemId))}
             >
               {ocupado === 'claim' ? 'Assumindo...' : 'Assumir'}

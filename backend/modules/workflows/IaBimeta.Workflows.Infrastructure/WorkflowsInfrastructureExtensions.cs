@@ -66,11 +66,11 @@ public static class WorkflowsInfrastructureExtensions
 
         services.AddScoped<IAutomationRouter>(p => new FlowRouter(
             p.GetRequiredService<IFlowRuntimeStore>(), p.GetRequiredService<IWorkflowStore>(), p.GetRequiredService<IConversationQueries>(), p.GetRequiredService<IFlowCipher>(),
-            p.GetRequiredService<IRequestContextAccessor>(), p.GetRequiredService<WorkflowsOptions>(), p.GetRequiredService<TimeProvider>(), p.GetService<ITenantOperationGate>()));
+            p.GetRequiredService<IRequestContextAccessor>(), p.GetRequiredService<WorkflowsOptions>(), p.GetRequiredService<TimeProvider>(), p.GetService<ITenantOperationGate>(), p.GetService<IStructureOperationGate>()));
         services.AddScoped(p => new FlowRuntime(
             p.GetRequiredService<IFlowRuntimeStore>(), p.GetRequiredService<IWorkflowStore>(), p.GetRequiredService<IFlowCipher>(), p.GetRequiredService<ITurnCommands>(), p.GetRequiredService<IFlowCommands>(),
             p.GetRequiredService<IConversationQueries>(), p.GetService<ICapabilityExecutor>(), p.GetService<ICapabilityCatalog>(), p.GetService<IFlowKnowledgeLookup>(), p.GetService<IFlowHandoffPort>(),
-            p.GetRequiredService<IRequestContextAccessor>(), p.GetRequiredService<WorkflowsOptions>(), p.GetRequiredService<TimeProvider>(), p.GetService<ITenantOperationGate>()));
+            p.GetRequiredService<IRequestContextAccessor>(), p.GetRequiredService<WorkflowsOptions>(), p.GetRequiredService<TimeProvider>(), p.GetService<ITenantOperationGate>(), p.GetService<IStructureOperationGate>()));
 
         // Os consumidores dos eventos do Conversations (o relay os entrega pelo Inbox do módulo).
         services.AddInboxGate<WorkflowsDbContext>();

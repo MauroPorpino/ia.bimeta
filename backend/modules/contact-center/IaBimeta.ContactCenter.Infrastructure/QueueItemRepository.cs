@@ -1,6 +1,7 @@
 using IaBimeta.ContactCenter.Application;
 using IaBimeta.ContactCenter.Domain;
 using IaBimeta.ContactCenter.Infrastructure.Configurations;
+using IaBimeta.SharedKernel;
 using Microsoft.EntityFrameworkCore;
 
 namespace IaBimeta.ContactCenter.Infrastructure;
@@ -207,6 +208,40 @@ internal sealed class QueueItemRepository : IQueueItemRepository
         return true;
     }
 
+    public async Task<bool> SaveUnderStructureAsync(Guid sessionId, Func<CancellationToken, Task<bool>> structureAllows, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(structureAllows);
+
+        // A trava compartilhada vale até o fim da transação: quem inativa uma estrutura ou altera a abrangência (modo exclusivo) só grava depois que esta operação confirmar, e a leitura do gate abaixo já vê o que ele confirmou antes.
+        await using var transacao = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var chave = StructureLock.KeyFor(_db.CurrentTenantId);
+        await _db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock_shared(hashtextextended({chave}, 0))", cancellationToken);
+
+        // R5-01: depois da estrutural, a trava de LOCALIZAÇÃO da sessão (compartilhada). A transferência a toma exclusiva até o commit: o callback abaixo relê a localização efetiva da sessão já sob ela.
+        var chaveDaLocalizacao = SessionLocationLock.KeyFor(_db.CurrentTenantId, sessionId);
+        await _db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock_shared(hashtextextended({chaveDaLocalizacao}, 0))", cancellationToken);
+
+        try
+        {
+            if (!await structureAllows(cancellationToken))
+            {
+                await transacao.RollbackAsync(cancellationToken);
+                _db.ChangeTracker.Clear();
+                return false;
+            }
+
+            await SaveChangesAsync(cancellationToken);
+            await transacao.CommitAsync(cancellationToken);
+            return true;
+        }
+        catch
+        {
+            // Qualquer exceção (do callback, do gate ou da gravação): a transação é revertida pelo descarte e o rastreador NÃO guarda o item, o histórico, o recibo nem a auditoria de sucesso preparados, que um SaveChanges posterior no mesmo escopo persistiria.
+            _db.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
     public Task<int> CountWaitingAsync(Guid queueId, CancellationToken cancellationToken) =>
         _db.Items.AsNoTracking().CountAsync(i => i.QueueId == queueId && i.Status == QueueItemStatus.Waiting, cancellationToken);
 
@@ -247,6 +282,12 @@ internal sealed class QueueItemRepository : IQueueItemRepository
         {
             var filas = scope.MemberQueueIds;
             consulta = consulta.Where(i => organizacoes.Contains(i.OrganizationId) || filas.Contains(i.QueueId));
+        }
+
+        if (scope.Structure is { } estrutura)
+        {
+            // A abrangência estrutural (vínculos do usuário) entra ANTES da ordenação e do corte da página (E06-01).
+            consulta = estrutura.Apply(consulta, i => i.OrganizationId, i => i.BusinessUnitId, i => i.DepartmentId);
         }
 
         if (filter.QueueId is { } fila)

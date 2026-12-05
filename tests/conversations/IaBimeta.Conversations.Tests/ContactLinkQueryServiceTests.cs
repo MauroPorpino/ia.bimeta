@@ -26,13 +26,13 @@ public sealed class ContactLinkQueryServiceTests
             return Task.FromResult((true, false));
         }
 
-        public Task<IReadOnlyList<LinkedSessionRow>> ListSessionsAsync(Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, SessionCursor? after, int take, CancellationToken cancellationToken)
+        public Task<IReadOnlyList<LinkedSessionRow>> ListSessionsAsync(Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, SessionCursor? after, int take, StructureScope? scope, CancellationToken cancellationToken)
         {
             Chamadas++;
             return Task.FromResult<IReadOnlyList<LinkedSessionRow>>(Linhas.Take(take + 1).ToList());
         }
 
-        public Task<bool> IsSessionLinkedAsync(Guid sessionId, Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, CancellationToken cancellationToken)
+        public Task<bool> IsSessionLinkedAsync(Guid sessionId, Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, StructureScope? scope, CancellationToken cancellationToken)
         {
             Chamadas++;
             return Task.FromResult(true);

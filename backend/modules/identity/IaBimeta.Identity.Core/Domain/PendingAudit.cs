@@ -61,6 +61,11 @@ public sealed class PendingAudit : ITenantOwned
     /// <summary>Quando a operação aconteceu (não o instante da entrega).</summary>
     public DateTimeOffset CreatedAt { get; private set; }
 
+    /// <summary>H06-UI-09: o motivo curto da confirmação de uma operação sensível, guardado na MESMA transação da operação e entregue à trilha depois (a trilha valida e sanitiza de novo). Nulo nas demais entradas.</summary>
+    public string? Reason { get; private set; }
+
+    public const int ReasonMaxLength = 300;
+
     public static PendingAudit Create(TenantId tenantId, AuditEntry entry, Guid? actorUserId, string actorOrigin, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(tenantId);
@@ -71,6 +76,16 @@ public sealed class PendingAudit : ITenantOwned
             || string.IsNullOrWhiteSpace(entry.ResourceType) || entry.ResourceType.Length > ResourceTypeMaxLength
             || (entry.ResourceId is not null && (entry.ResourceId.Length == 0 || entry.ResourceId.Length > ResourceIdMaxLength))
             || string.IsNullOrWhiteSpace(actorOrigin) || actorOrigin.Length > ActorOriginMaxLength)
+        {
+            throw new IdentityValidationException("A entrada de auditoria não cabe no que se guarda até a entrega.");
+        }
+
+        var motivo = entry.Reason?.Trim();
+        if (string.IsNullOrEmpty(motivo))
+        {
+            motivo = null;
+        }
+        else if (motivo.Length > ReasonMaxLength || motivo.Any(char.IsControl))
         {
             throw new IdentityValidationException("A entrada de auditoria não cabe no que se guarda até a entrega.");
         }
@@ -86,11 +101,12 @@ public sealed class PendingAudit : ITenantOwned
             ActorUserId = actorUserId,
             ActorOrigin = actorOrigin,
             CreatedAt = now,
+            Reason = motivo,
         };
     }
 
     /// <summary>A entrada para a trilha, com o identificador desta linha como chave de idempotência.</summary>
-    public AuditEntry ToEntry() => new(Operation, ResourceType, ResourceId, Outcome, Id);
+    public AuditEntry ToEntry() => new(Operation, ResourceType, ResourceId, Outcome, Id, Reason);
 
     /// <summary>Quem agiu, por qual origem e quando: o que a entrega grava no lugar do contexto e do relógio de quem entrega.</summary>
     public AuditProvenance ToProvenance() => new(ActorUserId, ActorOrigin, CreatedAt);

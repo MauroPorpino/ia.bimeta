@@ -44,7 +44,8 @@ public interface IAiTurnStore
 public interface IPendingTurnSource
 {
     /// <summary>Os tenants com algum turno devido agora (agendado vencido, pronto vencido ou em andamento com o lease vencido), os que esperam há mais tempo primeiro.</summary>
-    Task<IReadOnlyList<Guid>> ListTenantsWithDueTurnsAsync(DateTimeOffset now, int take, CancellationToken cancellationToken);
+    /// <param name="exclude">R5-04: tenants que o executor acabou de ver SUSPENSOS: ficam fora da lista por um tempo curto, para não esconderem os tenants que operam.</param>
+    Task<IReadOnlyList<Guid>> ListTenantsWithDueTurnsAsync(DateTimeOffset now, int take, CancellationToken cancellationToken, IReadOnlyCollection<Guid>? exclude = null);
 
     /// <summary>Os tenants que já tiveram turnos de IA, os mais recentes primeiro: o reconciliador (CON-15) só olha quem usa a IA.</summary>
     Task<IReadOnlyList<Guid>> ListTenantsWithTurnsAsync(int take, CancellationToken cancellationToken);

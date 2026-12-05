@@ -154,6 +154,8 @@ public sealed record CapabilityParameterInfo(string Name, CapabilityParameterTyp
 /// <param name="ServiceSessionId">A correlação com o atendimento, opaca para o motor (trilha e histórico).</param>
 /// <param name="CorrelationId">A correlação opaca de quem chama (por exemplo, o <c>TurnId</c> de um turno de IA), até 64 caracteres, só para a trilha.</param>
 /// <param name="ScopeOrganizationId">O escopo de organização do atendimento (ADR 0036), informado pelo CÓDIGO confiável do chamador, nunca por saída de modelo. OBRIGATÓRIO para chamadores não humanos (Agent, Workflow, Chatbot): sem ele a execução é recusada. A conexão precisa ser do tenant inteiro ou desta organização.</param>
+/// <param name="ScopeBusinessUnitId">A unidade da sessão (Etapa 06, E06-04), informada pelo código confiável do chamador. Com ela e o setor, a situação operacional é conferida no contexto COMPLETO, não só na organização.</param>
+/// <param name="ScopeDepartmentId">O setor da sessão (E06-04); acompanha a unidade.</param>
 public sealed record CapabilityInvocation(
     string Key,
     IReadOnlyDictionary<string, JsonElement> Parameters,
@@ -161,7 +163,9 @@ public sealed record CapabilityInvocation(
     string? IdempotencyKey = null,
     Guid? ServiceSessionId = null,
     string? CorrelationId = null,
-    Guid? ScopeOrganizationId = null);
+    Guid? ScopeOrganizationId = null,
+    Guid? ScopeBusinessUnitId = null,
+    Guid? ScopeDepartmentId = null);
 
 public enum CapabilityExecutionStatus
 {

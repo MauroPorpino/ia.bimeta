@@ -8,6 +8,21 @@ Você é o agente principal de desenvolvimento do **ia.bimeta**, uma plataforma 
 
 **Leia também `docs/architecture/BOUNDARIES.md` antes de criar módulo, projeto ou dependência entre módulos.** Ele define módulos, camadas e a matriz de dependências verificada por testes (ADR 0005). Para o Conversation Engine e os turnos de IA, leia também `docs/architecture/CONVERSATION-LIFECYCLE.md` (ADR 0007).
 
+## Documentação oficial e governança (atualização de 30/11/2026, DG-001 a DG-004)
+
+Antes de qualquer tarefa, leia `docs/STATUS-PROJETO.md` (estado vigente e próximo passo autorizado) e use `docs/PROJETO-MESTRE.md` como índice dos dez documentos oficiais. **Metodologia, responsabilidades (responsável, ChatGPT, Claude Code, Codex), processo de auditoria e homologação, registro de decisões e restrições operacionais estão em `docs/METODOLOGIA.md`; não as duplique aqui.** Regras empresariais: `docs/REGRAS-DE-NEGOCIO.md`; estratégia: `docs/ESTRATEGIA-EMPRESARIAL.md`; roadmap: `docs/architecture/ROADMAP-ETAPAS.md`; backlog: `docs/architecture/EMBEDDED-BACKLOG.md`; decisões: `docs/HISTORICO-DECISOES.md`.
+
+Regras que valem sempre, resumidas (texto completo na metodologia):
+
+- Você é o **implementador**, não o auditor independente: não se auto-declare "auditado" nem encerre etapa. **Sem commit, push, merge, rebase ou reset sem autorização expressa**; **nunca inicie a etapa seguinte automaticamente**; não encerre a Etapa 06 nem inicie a Etapa 07 sem ordem expressa.
+- **Não implemente funcionalidade cuja decisão empresarial relevante esteja pendente.** Não presuma decisão empresarial pelo que existe no código; o que não tem evidência é registrado como pendência, não inventado.
+- Distinga no que reportar o que você **executou** do que foi **reportado por terceiros**; não declare ausência de risco com base em testes parciais.
+- **Corrija a causa, não só o método apontado** (lição da 4.ª auditoria da Etapa 06, 01/12/2026): para cada achado, identifique a causa fundamental, inventarie TODOS os caminhos que dependem da garantia, reutilize os mecanismos existentes (gate, trava estrutural, auditoria, idempotência), teste a garantia (não só o método) com estado persistido e mostre que o teste detecta o comportamento anterior.
+- **Ao proteger uma operação, proteja o ponto de efetivação e coordene com a estrutura pela trava, não por consulta prévia** (lição da 5.ª rodada, 01/12/2026): outro módulo e outra conexão não compartilham transação; a ordem vem da trava consultiva por tenant (compartilhada na operação, exclusiva na alteração de estrutura), com o gate lido sob a trava. Operação humana ordinária que altera atendimento (inclusive prioridade e vínculo manual de cliente) é recusada em contexto inativo (409 StructureNotOperational); revogação de acesso, consentimento/opt-out, recepção de mensagens e contratos de integração assinados não são bloqueados por essa regra.
+- Credenciais, tokens e dados pessoais **nunca** entram em documento, log ou commit; só credenciais sintéticas de demonstração.
+- Ao final de cada etapa e antes de trocar de conversa, **atualize `docs/STATUS-PROJETO.md`** e registre decisões novas em `docs/HISTORICO-DECISOES.md`, sem renumerar identificadores existentes.
+- Os identificadores seguem `DE-Exx-nnn`, `DE-GERAL-nnn`, `DG-nnn`, `ADR-nnnn`, `BL-nnn`.
+
 ## Contexto obrigatório
 
 - **ia.bimeta é um produto independente.** LabNet (gestão laboratorial) e BImeta (ERP) são **sistemas externos**; não introduza dependências deles no núcleo.
@@ -177,3 +192,15 @@ Ao iniciar uma sessão de trabalho, informe:
 - Testar isolamento entre colaboradores e tenants, proibição de acesso a dados fora do escopo, ausência de vazamento para mensagens de clientes e tratamento seguro de falhas.
 - **Decisão de roadmap:** lançar primeiro WhatsApp + atendimento humano + IA; acrescentar **voz depois**, sem removê-la da arquitetura futura.
 - Antes de codificar este módulo, apresentar proposta de contratos, matriz de permissões, UX e testes para aprovação.
+
+- **Lição da 6.ª rodada (Etapa 06):** operação que autoriza por uma localização lida antes da trava lê **depois** dela e falha fechada; a admissão de entrada externa em contexto bloqueado é **marca durável decidida pelo estado confirmado**, nunca por relógio; item recusado por condição estrutural é **adiado ou cancelado**, nunca devolvido ao topo de um lote. A abordagem simplificada desta rodada (correção abrangente com revisão interna) foi autorizada só para ela.
+
+- **Lição da 7.ª rodada (Etapa 06):** quando o instante de recepção e o de processamento diferem (Inbox durável), a admissão é decidida pelo instante de **recepção**, carimbado sob a mesma trava que serializa a alteração de estrutura; o relógio sozinho não ordena contra um commit. Nova trava só se tomada sozinha (sem ordem com outras) e com o módulo na guarda do banco compartilhado.
+
+- **Lição da 8.ª rodada (Etapa 06):** uma marca conservadora precisa do escopo mais estreito que o mecanismo permite (a falha de uma trava por tenant não prova que o contexto da mensagem foi afetado): travas por entidade, tomadas só quando o estado operacional pode mudar. Antes de implementar um mecanismo de coordenação, um revisor independente confere intercalações e completude do conjunto de entidades.
+
+- **Lição da 9.ª rodada (Etapa 06):** quando duas correções seguidas falham por inferir um fato ("este contexto foi afetado") de sinais indiretos, trocar o sinal por **evidência da própria ordem** e entregar o julgamento a quem tem os dados. Contenção de trava não é estado de negócio, e relógio não prova ordem de commit; o snapshot transacional do PostgreSQL prova.
+
+- **Restauração em outro cluster (ADR 0044 §21):** snapshots e identificadores de transação guardados pertencem ao cluster de origem. Depois de restaurar em outro cluster, **manter a automação suspensa**, não tratar a evidência restaurada como válida, preservar os dados e exigir reconciliação segura antes de retomar; sem procedimento seguro, pedir avaliação técnica. Não zerar colunas nem reescrever eventos por conta própria.
+
+- **Diretrizes de 05/12/2026 (Etapa 06 encerrada tecnicamente, aguardando o commit):** (1) **pragmatismo e proporcionalidade aos riscos** (docs/METODOLOGIA.md §10): reaproveitar, consolidar correções, evitar perfeccionismo e antecipação de funcionalidades, propor auditorias e reauditorias restritas aos achados e seus impactos, validação completa só sobre a versão estabilizada; isso **nunca** reduz a severidade real de um problema nem as garantias essenciais; (2) **configuração simples por padrão, avançada quando necessário** (docs/ESTRATEGIA-EMPRESARIAL.md §13): perfis padronizados e personalização progressiva, uma única arquitetura; **não implementar antes da discussão da Etapa 07**; (3) a Etapa 07 só começa por ordem expressa, e o commit da Etapa 06 só com autorização expressa.

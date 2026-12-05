@@ -74,7 +74,8 @@ public sealed class TurnService : ITurnCommands, IFlowCommands
             cobertaAte,
             sessao.ReplyDeliveryFailed,
             ultimaSaida?.DeliveryState,
-            recentes.Where(m => !m.IsOptOutCommand).Select(m => m.ToSnapshot(cobertaAte)).ToList(),
+            // R5-03: a mensagem registrada com o contexto estrutural bloqueado nunca entra no snapshot do modelo (nem como pendente, nem como contexto), como o comando de saída.
+            recentes.Where(m => !m.IsOptOutCommand && !m.ReceivedWhileStructureBlocked).Select(m => m.ToSnapshot(cobertaAte)).ToList(),
             conversa.Id,
             conversa.EffectiveLocale,
             conversa.LocaleSource,

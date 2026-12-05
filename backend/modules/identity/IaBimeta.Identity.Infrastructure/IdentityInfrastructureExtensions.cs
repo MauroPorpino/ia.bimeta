@@ -45,6 +45,12 @@ public static class IdentityInfrastructureExtensions
         services.AddScoped<IUserAdminStore, UserAdminStore>();
         services.AddScoped<UserAdmissionGuard>();
         services.AddScoped<UserAdminService>();
+        services.AddScoped<StructureLinkStore>();
+        services.AddScoped<IStructureLinkStore>(provider => provider.GetRequiredService<StructureLinkStore>());
+        services.AddScoped<IStructureLinkReader>(provider => provider.GetRequiredService<StructureLinkStore>());
+        services.AddScoped<IStructureMappingStore, StructureMappingStore>();
+        services.AddScoped<UserStructureLinkService>();
+        services.AddScoped<StructureMappingService>();
         services.AddScoped<TenantUserPolicyService>();
         services.AddScoped<PlatformOperatorService>();
         services.AddScoped<TenantSessionRevocationService>();

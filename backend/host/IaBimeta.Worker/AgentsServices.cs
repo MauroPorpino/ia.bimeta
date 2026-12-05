@@ -22,6 +22,9 @@ internal sealed class AgentsTurnExecutor
     private readonly ILogger<AgentsTurnExecutor> _logger;
     private readonly string _owner = $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}";
 
+    // R5-04: tenants vistos suspensos neste processo e até quando ficam fora da lista de devidos (um minuto).
+    private readonly Dictionary<Guid, DateTimeOffset> _suspensosAte = new();
+
     public AgentsTurnExecutor(IServiceScopeFactory scopes, IMessagingScopeInitializer initializer, AgentsOptions options, TimeProvider clock, ILogger<AgentsTurnExecutor> logger)
     {
         _scopes = scopes;
@@ -31,6 +34,17 @@ internal sealed class AgentsTurnExecutor
         _logger = logger;
     }
 
+    private IReadOnlyCollection<Guid> ForaDaLista()
+    {
+        var agora = _clock.GetUtcNow();
+        foreach (var vencido in _suspensosAte.Where(p => p.Value <= agora).Select(p => p.Key).ToList())
+        {
+            _suspensosAte.Remove(vencido);
+        }
+
+        return _suspensosAte.Keys.ToList();
+    }
+
     /// <summary>Um ciclo. Devolve quantos turnos reivindicou e rodou, somando os tenants.</summary>
     public async Task<int> RunOnceAsync(CancellationToken cancellationToken)
     {
@@ -38,7 +52,7 @@ internal sealed class AgentsTurnExecutor
         await using (var escopo = _scopes.CreateAsyncScope())
         {
             tenants = await escopo.ServiceProvider.GetRequiredService<IPendingTurnSource>()
-                .ListTenantsWithDueTurnsAsync(_clock.GetUtcNow(), _options.ExecutorBatchSize, cancellationToken);
+                .ListTenantsWithDueTurnsAsync(_clock.GetUtcNow(), _options.ExecutorBatchSize, cancellationToken, ForaDaLista());
         }
 
         if (tenants.Count == 0)
@@ -62,6 +76,7 @@ internal sealed class AgentsTurnExecutor
                 _initializer.Initialize(escopo, new TenantId(tenant), "agents-executor");
                 if (!(await escopo.ServiceProvider.GetRequiredService<ITenantOperationGate>().GetAsync(new TenantId(tenant), cancellationToken)).IsOperational)
                 {
+                    _suspensosAte[tenant] = _clock.GetUtcNow().AddMinutes(1);
                     continue; // empresa suspensa: nenhum turno de IA é reivindicado (Etapa 02)
                 }
 

@@ -98,12 +98,21 @@ internal sealed class InboundEventWriter : IInboundEventWriter
         var tenant = _context.GetRequired().TenantId;
         var tipo = _db.Model.FindEntityType(typeof(OutboxMessage)) ?? throw new InvalidOperationException("O DbContext do Channels não mapeou o outbox (ConfigureOutbox).");
         var tabela = $"\"{tipo.GetSchema()}\".\"{tipo.GetTableName()}\"";
-        var agora = _clock.GetUtcNow();
 
         await using var transacao = await _db.Database.BeginTransactionAsync(cancellationToken);
+
+        // O instante de recepção (relógio da aplicação) é carimbado dentro da transação; a ORDEM da recepção contra as restaurações de estrutura é a evidência durável do snapshot transacional que o Receiver tomou ao receber o webhook
+        // (R8-01, ver CaptureReceiptAsync), gravada no payload. Nenhuma trava, nenhuma espera.
+        var agora = _clock.GetUtcNow();
         var novos = 0;
-        foreach (var evento in events)
+        foreach (var original in events)
         {
+            var evento = original with { OccurredAt = agora };
+            if (evento.Payload is ProviderMessageReceivedV1 mensagem && evento.ReceiptSnapshot is { } snapshot)
+            {
+                evento = evento with { Payload = mensagem with { ReceiptSnapshot = snapshot } };
+            }
+
 #pragma warning disable EF1002, EF1003
             var gravadas = await _db.Database.ExecuteSqlRawAsync(
                 $"INSERT INTO {tabela} (tenant_id, id, ordering_key, event_type, event_version, correlation_id, causation_id, occurred_at, payload, state, attempts, next_attempt_at, created_at) " +
@@ -117,7 +126,11 @@ internal sealed class InboundEventWriter : IInboundEventWriter
         await transacao.CommitAsync(cancellationToken);
         return novos;
     }
+
+    public async Task<string?> CaptureReceiptAsync(CancellationToken cancellationToken) =>
+        await _db.Database.SqlQuery<string>($"SELECT pg_current_snapshot()::text AS \"Value\"").SingleOrDefaultAsync(cancellationToken);
 }
+
 
 /// <summary>
 /// O estado de envio de cada conta no banco (SND-2 e SND-6). TODA operação roda numa transação curta que TRAVA a linha da conta (<c>SELECT ... FOR UPDATE</c>), então duas instâncias do Worker nunca gastam a mesma

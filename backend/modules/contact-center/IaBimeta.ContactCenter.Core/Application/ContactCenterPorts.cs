@@ -1,3 +1,4 @@
+using IaBimeta.SharedKernel;
 using IaBimeta.Audit.Contracts;
 using IaBimeta.Audit.Contracts.Commands;
 using IaBimeta.ContactCenter.Domain;
@@ -56,7 +57,8 @@ public interface IQueueRepository
 public sealed record QueueItemScope(
     IReadOnlyCollection<Guid>? ReadableOrganizationIds,
     IReadOnlyCollection<Guid> MemberQueueIds,
-    Guid? UserId);
+    Guid? UserId,
+    StructureScope? Structure = null);
 
 public sealed record QueueItemFilter(Guid? QueueId, QueueItemStatus? Status, bool AssignedToMe, int Take);
 
@@ -138,6 +140,15 @@ public interface IQueueItemRepository
     /// <exception cref="ContactCenterConflictException">Outra operação alterou o item antes.</exception>
     /// <exception cref="OperationIdInUseException">Outro pedido gravou o recibo com este identificador primeiro.</exception>
     Task<bool> SaveWithinCapacityAsync(Guid queueId, Guid userId, int maximum, Guid operationId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// DE-E06-022: grava o que foi rastreado só se a estrutura do atendimento ainda opera. Numa só transação: toma a trava estrutural do tenant em modo COMPARTILHADO (a desativação de estrutura e a alteração de
+    /// abrangência a tomam em modo exclusivo, ver <see cref="IaBimeta.SharedKernel.StructureLock"/>), chama <paramref name="structureAllows"/> (que lê o gate já sob a trava) e, só se ela devolver <c>true</c>, grava e confirma.
+    /// Devolve <c>false</c> SEM gravar nada (o rastreamento é descartado e a transação desfeita) quando a estrutura não opera.
+    /// </summary>
+    /// <exception cref="ContactCenterConflictException">Outra operação alterou o item antes.</exception>
+    /// <exception cref="OperationIdInUseException">Outro pedido gravou o recibo com este identificador primeiro.</exception>
+    Task<bool> SaveUnderStructureAsync(Guid sessionId, Func<CancellationToken, Task<bool>> structureAllows, CancellationToken cancellationToken);
 
     /// <summary>Quantas conversas esperam na fila (em espera, ainda sem atendente).</summary>
     Task<int> CountWaitingAsync(Guid queueId, CancellationToken cancellationToken);

@@ -42,6 +42,10 @@ public static class TenancyInfrastructureExtensions
         services.AddScoped<IDepartmentRepository, DepartmentRepository>();
         services.AddScoped<BusinessUnitService>();
         services.AddScoped<DepartmentService>();
+        services.AddScoped<IStructureStore, StructureStore>();
+        services.AddScoped<IStructureOperationGate, StructureOperationGate>();
+        services.AddScoped<StructureAdminService>();
+        services.AddScoped<IStructureDirectory, StructureDirectory>();
 
         return services;
     }

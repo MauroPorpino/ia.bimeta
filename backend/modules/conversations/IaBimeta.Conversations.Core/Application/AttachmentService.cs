@@ -144,7 +144,7 @@ public sealed class AttachmentService : IAttachmentCommands, IAttachmentQueries,
         var contexto = _context.GetRequired();
 
         var linha = await _store.FindSessionAsync(sessionId, cancellationToken);
-        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId))
+        if (linha is null || !contexto.IsAllowed(Permission.ConversationRead, linha.Session.OrganizationId, linha.Session.BusinessUnitId, linha.Session.DepartmentId))
         {
             return null;
         }

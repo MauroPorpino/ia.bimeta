@@ -1,5 +1,6 @@
 using IaBimeta.ContactCenter.Domain;
 using IaBimeta.Conversations.Contracts;
+using IaBimeta.SharedKernel;
 
 namespace IaBimeta.ContactCenter.Application;
 
@@ -31,11 +32,15 @@ public sealed class QueueRouter
 
     private readonly IQueueRepository _queues;
     private readonly IRoutingRepository _routing;
+    private readonly IRequestContextAccessor? _context;
+    private readonly IStructureOperationGate? _structureGate;
 
-    public QueueRouter(IQueueRepository queues, IRoutingRepository routing)
+    public QueueRouter(IQueueRepository queues, IRoutingRepository routing, IRequestContextAccessor? context = null, IStructureOperationGate? structureGate = null)
     {
         _queues = queues;
         _routing = routing;
+        _context = context;
+        _structureGate = structureGate;
     }
 
     /// <summary>
@@ -146,6 +151,20 @@ public sealed class QueueRouter
         if (queue.OrganizationId != session.OrganizationId)
         {
             return Refuse(queue, ContactCenterRule.QueueDoesNotCoverSession);
+        }
+
+        // Etapa 06 (E06-05): um destino em estrutura inativa ou bloqueada (organização, unidade ou setor para onde o atendimento iria) nunca é candidato: a fila é recusada e a conversa continua onde está, com o histórico intacto.
+        // A confirmação reconfere no Conversations, sob a trava da sessão (HandlingService): uma desativação entre a seleção e a confirmação também é recusada lá.
+        if (_structureGate is not null && _context is not null)
+        {
+            var (unidadeDestino, setorDestino) = Placement(queue, session);
+            var alvoUnidade = unidadeDestino ?? session.BusinessUnitId;
+            var alvoSetor = unidadeDestino is null ? session.DepartmentId : setorDestino;
+            var estrutura = await _structureGate.GetAsync(_context.GetRequired().TenantId, session.OrganizationId, alvoUnidade, alvoSetor, cancellationToken);
+            if (!estrutura.IsOperational)
+            {
+                return Refuse(queue, ContactCenterRule.TargetUnitNotAllowed);
+            }
         }
 
         if (queue.Status == QueueStatus.Paused)

@@ -32,7 +32,7 @@ public sealed record UserResponse(Guid Id, string Email, string DisplayName, Dat
 /// <summary>Corpo da troca do idioma preferido do próprio usuário (<c>null</c> limpa). Sem campo de usuário: o alvo é o da sessão.</summary>
 public sealed record SetPreferredLocaleRequest(string? Locale);
 
-public sealed record GrantRoleRequest(string? Role);
+public sealed record GrantRoleRequest(string? Role, bool Confirmed = false, string? Reason = null);
 
 public sealed record UserAccessResponse(Guid UserId, string Email, string DisplayName, string Role, bool TenantWide)
 {
@@ -45,7 +45,8 @@ public sealed record GrantResponse(Guid? OrganizationId, string Role);
 public sealed record PermissionGrantResponse(string Permission, Guid? OrganizationId);
 
 /// <param name="Permissions">As permissões EFETIVAS da sessão (perfil + ajustes individuais, com o teto do Embedded). A interface as usa para decidir o que mostrar; o servidor continua sendo a autoridade.</param>
-public sealed record CurrentUserResponse(Guid Id, string Email, string DisplayName, IReadOnlyList<GrantResponse> Grants, string? PreferredLocale, IReadOnlyList<PermissionGrantResponse> Permissions)
+/// <param name="RestrictedOrganizationIds">H06-UI-02: organizações em que a abrangência do usuário é parcial (vínculos). Só apresentação.</param>
+public sealed record CurrentUserResponse(Guid Id, string Email, string DisplayName, IReadOnlyList<GrantResponse> Grants, string? PreferredLocale, IReadOnlyList<PermissionGrantResponse> Permissions, IReadOnlyList<Guid>? RestrictedOrganizationIds = null)
 {
     public static CurrentUserResponse From(CurrentUserView view) =>
         new(
@@ -63,9 +64,20 @@ public sealed record AdmitUserRequest(string? Email, string? DisplayName, string
 
 public sealed record UpdateUserRequest(string? Email, string? DisplayName);
 
-public sealed record SetPermissionOverrideRequest(Guid? OrganizationId, string? Permission, string? Effect);
+public sealed record SetPermissionOverrideRequest(Guid? OrganizationId, string? Permission, string? Effect, bool Confirmed = false, string? Reason = null);
 
-public sealed record ResetPermissionOverridesRequest(bool AllScopes, Guid? OrganizationId);
+public sealed record ResetPermissionOverridesRequest(bool AllScopes, Guid? OrganizationId, bool Confirmed = false, string? Reason = null);
+
+/// <summary>H06-UI-09: a confirmação explícita e o motivo das operações administrativas sensíveis (validados no backend).</summary>
+public sealed record SensitiveRequest(bool Confirmed = false, string? Reason = null);
+
+/// <summary>Vínculo do usuário com uma unidade e/ou um setor de uma organização (Etapa 06). Restringe; nunca concede.</summary>
+public sealed record AddStructureLinkRequest(Guid OrganizationId, Guid? BusinessUnitId, Guid? DepartmentId);
+
+/// <summary>Mapeamento de identificador externo (Etapa 06). O código é texto (zeros à esquerda preservados); Kind: Organization, BusinessUnit ou Department.</summary>
+public sealed record CreateStructureMappingRequest(string? Kind, string? ExternalCode, Guid? OrganizationId, Guid? BusinessUnitId, Guid? DepartmentId);
+
+public sealed record ChangeStructureMappingRequest(string? ExternalCode);
 
 public sealed record AdmissionResponse(UserListItemView User, string Token, DateTimeOffset ExpiresAt);
 

@@ -121,7 +121,7 @@ public sealed class BusinessStructureIsolationTests(PostgresFixture banco)
 
         await using var escopoB = banco.NovoEscopo(PostgresFixture.Contexto(b.Tenant));
         var dbB = escopoB.ServiceProvider.GetRequiredService<TenancyDbContext>();
-        dbB.Departments.Add(Department.Create(b.Tenant.TenantId, a.Unidade.Id, "Pendurado", DateTimeOffset.UtcNow));
+        dbB.Departments.Add(Department.Create(b.Tenant.TenantId, a.Unidade.OrganizationId, a.Unidade.Id, "Pendurado", DateTimeOffset.UtcNow));
 
         var falha = await Assert.ThrowsAsync<DbUpdateException>(() => dbB.SaveChangesAsync());
 
@@ -228,7 +228,7 @@ public sealed class BusinessStructureIsolationTests(PostgresFixture banco)
         await Assert.ThrowsAsync<CrossTenantAccessException>(() => dbB.SaveChangesAsync());
         dbB.ChangeTracker.Clear();
 
-        dbB.Departments.Add(Department.Create(a.Tenant.TenantId, a.Unidade.Id, "Intruso", DateTimeOffset.UtcNow));
+        dbB.Departments.Add(Department.Create(a.Tenant.TenantId, a.Unidade.OrganizationId, a.Unidade.Id, "Intruso", DateTimeOffset.UtcNow));
         await Assert.ThrowsAsync<CrossTenantAccessException>(() => dbB.SaveChangesAsync());
     }
 

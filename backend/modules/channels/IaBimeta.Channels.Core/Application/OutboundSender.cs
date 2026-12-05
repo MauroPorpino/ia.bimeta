@@ -60,6 +60,7 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
     private readonly IAuditWriter _audit;
     private readonly TimeProvider _clock;
     private readonly ITenantAiGate? _aiGate;
+    private readonly IStructureOperationGate? _structureGate;
 
     public OutboundMessageRequestedHandler(
         IOutboundDispatchQueries dispatch,
@@ -74,10 +75,12 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
         IAuditWriter audit,
         TimeProvider clock,
         ITenantOperationGate? operationGate = null,
-        ITenantAiGate? aiGate = null)
+        ITenantAiGate? aiGate = null,
+        IStructureOperationGate? structureGate = null)
     {
         _gate = operationGate;
         _aiGate = aiGate;
+        _structureGate = structureGate;
         _audit = audit;
         _dispatch = dispatch;
         _files = files;
@@ -107,6 +110,24 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
             // vale. Nada é reenviado e nada é sobrescrito; a próxima entrega (se ainda houver uma para este lease) relê o estado.
             ChannelsMetrics.OutboundStateConflict.Add(1);
             return HandlerResult.Retry(null, "outbound-state-conflict");
+        }
+    }
+
+    /// <summary>A situação operacional da estrutura da sessão (nula = não há porta ou a visão não traz a organização). Falha fechada: sem leitura, bloqueia.</summary>
+    private async Task<StructureOperationState?> StructureStateAsync(EventEnvelope envelope, OutboundDispatchView visao, CancellationToken cancellationToken)
+    {
+        if (_structureGate is null || visao.OrganizationId is not { } organizacao)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await _structureGate.GetAsync(envelope.TenantId, organizacao, visao.BusinessUnitId, visao.DepartmentId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return StructureOperationState.Blocked("unavailable");
         }
     }
 
@@ -164,6 +185,25 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
         if (visao is null)
         {
             return await FailAsync(mensagem, "message-not-found", cancellationToken);
+        }
+
+        // Etapa 06 (decisão 08): estrutura (organização, unidade ou setor) inativa ou bloqueada por uma superior: nenhuma mensagem sai e nenhuma intenção segue. Adiada sem gastar tentativa; a mensagem já aceita continua guardada.
+        // Pedida ANTES da última reativação da estrutura: falha visível e definitiva (nunca envio automático de mensagem antiga); o atendente a reenvia por ação autorizada.
+        var estruturaInicial = await StructureStateAsync(envelope, visao, cancellationToken);
+        if (estruturaInicial is { IsCoverageBlocked: true })
+        {
+            // R4-05: fora da abrangência do setor: recusa permanente para esta mensagem (não suspensão): falha visível e definitiva, sem adiar a cada 2 minutos indefinidamente e sem chamada ao provedor; o atendente a reenvia por ação autorizada.
+            return await FailAsync(mensagem, "structure-coverage", cancellationToken);
+        }
+
+        if (estruturaInicial is { IsOperational: false })
+        {
+            return HandlerResult.Defer(TimeSpan.FromMinutes(2), "structure-inactive");
+        }
+
+        if (estruturaInicial?.OperationalSince is { } estruturaReativada && envelope.OccurredAt < estruturaReativada)
+        {
+            return await FailAsync(mensagem, "structure-reactivated", cancellationToken);
         }
 
         // Etapa 05: a resposta GERADA pela IA que ainda não saiu e pertence ao período em que a IA do tenant está DESATIVADA (ou anterior à última reativação) é SUPRIMIDA: falha visível e definitiva, sem nenhuma chamada ao
@@ -346,6 +386,20 @@ public sealed class OutboundMessageRequestedHandler : EventHandlerBase<OutboundM
                 await _store.SaveAsync(cancellationToken);
                 return await FailAsync(mensagem, "ai-disabled", cancellationToken);
             }
+        }
+
+        // E06-04/Sender: a admissão da ESTRUTURA é a ÚLTIMA conferência antes de invocar o adaptador (depois das leituras do estado da IA, que são assíncronas): entre ela e a chamada ao provedor não há espera de banco nem de rede.
+        // Ponto de linearização do envio: esta leitura do gate. Antes dela a mensagem não foi admitida (adiada ou falha visível); depois dela, admitida, a chamada pode concluir (nunca se segura trava durante a chamada externa).
+        // Etapa 06: a mesma admissão FINAL vale para a estrutura (decisão 08): reconsulta o estado persistido (falha fechada), depois de todas as gravações e antes de invocar o adaptador. Inativa: a tentativa que não aconteceu é
+        // desfeita e a mensagem é adiada; anterior à última reativação da estrutura: falha visível e definitiva. Operação já admitida antes da desativação pode concluir (regra de concorrência das etapas anteriores).
+        var estruturaFinal = await StructureStateAsync(envelope, visao, cancellationToken);
+        if (estruturaFinal is { IsOperational: false } || (estruturaFinal?.OperationalSince is { } estruturaFinalReativada && envelope.OccurredAt < estruturaFinalReativada))
+        {
+            mensagem.RevertAttempt(_clock.GetUtcNow());
+            await _store.SaveAsync(cancellationToken);
+            return estruturaFinal is { IsCoverageBlocked: true }
+                ? await FailAsync(mensagem, "structure-coverage", cancellationToken)
+                : estruturaFinal is { IsOperational: false } ? HandlerResult.Defer(TimeSpan.FromMinutes(2), "structure-inactive") : await FailAsync(mensagem, "structure-reactivated", cancellationToken);
         }
 
         // (2) A chamada ao provedor, sem transação aberta. O identificador da nossa mensagem vai como dado opaco: o provedor o devolve nos status.

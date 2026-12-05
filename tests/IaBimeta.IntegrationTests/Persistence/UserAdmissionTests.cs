@@ -220,7 +220,7 @@ public sealed class UserAdmissionTests(PostgresFixture banco)
     {
         var c = await MontarAsync("adm", limite: null);
         var segundo = await CriarAdminDeTenantExtraAsync(c.Tenant, "seg");
-        var contexto = ComoGestorExterno(c.Tenant);
+        var contexto = await banco.CriarGestorExternoAsync(c.Tenant);
 
         var resultados = await Task.WhenAll(
             TentarAsync(contexto, sp => sp.GetRequiredService<UserAdminService>().DeactivateAsync(c.Admin.Id)),
@@ -236,7 +236,7 @@ public sealed class UserAdmissionTests(PostgresFixture banco)
     public async Task Desativar_o_ultimo_administrador_e_recusado_e_a_transacao_e_desfeita()
     {
         var c = await MontarAsync("ult", limite: null);
-        var contexto = ComoGestorExterno(c.Tenant);
+        var contexto = await banco.CriarGestorExternoAsync(c.Tenant);
 
         var resultado = await TentarAsync(contexto, sp => sp.GetRequiredService<UserAdminService>().DeactivateAsync(c.Admin.Id));
 
@@ -252,7 +252,7 @@ public sealed class UserAdmissionTests(PostgresFixture banco)
     public async Task Restricao_individual_do_ultimo_administrador_e_desfeita_e_nao_deixa_ajuste_gravado()
     {
         var c = await MontarAsync("res", limite: null);
-        var contexto = ComoGestorExterno(c.Tenant);
+        var contexto = await banco.CriarGestorExternoAsync(c.Tenant);
 
         var resultado = await TentarAsync(contexto, sp => sp.GetRequiredService<UserAdminService>().SetOverrideAsync(c.Admin.Id, null, Permission.UserPermissionManage, OverrideEffect.Deny));
 

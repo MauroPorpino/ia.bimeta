@@ -5,6 +5,9 @@ import { gravarItemAberto, lerItemAberto } from './armazem';
 import type { CurrentUser, SendingAlert } from './api/types';
 import { AlertasDeEnvio } from './components/AlertasDeEnvio';
 import { ConexaoBanner } from './components/ConexaoBanner';
+import { SeletorDeContexto } from './components/SeletorDeContexto';
+import { ContextoEmpresarialProvider, useContextoEmpresarial } from './contexto-empresarial';
+import { podeVerEstrutura } from './estrutura';
 import { Conhecimento } from './components/Conhecimento';
 // O editor visual (React Flow) é pesado e só serve a administradores e gerentes: carrega sob demanda, para o atendente comum não baixar nada dele.
 const Fluxos = lazy(() => import('./components/Fluxos').then((m) => ({ default: m.Fluxos })));
@@ -87,9 +90,19 @@ interface ErroDeRede {
   semConexao: boolean;
 }
 
-/** A área logada: cabeçalho, faixa de erros e as duas colunas (fila à esquerda, conversa à direita). */
-function Atendimento({ api, saidaManual, intervaloFilaMs, intervaloConversaMs, intervaloAlertasMs = 15_000 }: AtendimentoProps) {
+/** O contexto empresarial (organização, unidade, setor ou visão consolidada) vale para toda a área logada: o provider fica acima dela e é carregado quando o usuário é identificado. */
+function Atendimento(props: AtendimentoProps) {
   const [me, setMe] = useState<CurrentUser | null>(null);
+  return (
+    <ContextoEmpresarialProvider api={props.api} usuarioId={me?.id ?? null} organizacoesRestritas={me?.restrictedOrganizationIds}>
+      <AreaLogada {...props} me={me} onMe={setMe} />
+    </ContextoEmpresarialProvider>
+  );
+}
+
+/** A área logada: cabeçalho, faixa de erros e as duas colunas (fila à esquerda, conversa à direita). */
+function AreaLogada({ api, saidaManual, intervaloFilaMs, intervaloConversaMs, intervaloAlertasMs = 15_000, me, onMe: setMe }: AtendimentoProps & { me: CurrentUser | null; onMe: (u: CurrentUser) => void }) {
+  const { epocaDeTroca, recarregar: recarregarContexto } = useContextoEmpresarial();
   const [erroAoCarregarUsuario, setErroAoCarregarUsuario] = useState<string | null>(null);
   const [tentativa, setTentativa] = useState(0);
   const [trocandoSenha, setTrocandoSenha] = useState(false);
@@ -129,6 +142,15 @@ function Atendimento({ api, saidaManual, intervaloFilaMs, intervaloConversaMs, i
       gravarItemAberto(escopo, itemSelecionado);
     }
   }, [escopo, itemSelecionado]);
+
+  // Trocar de contexto fecha a conversa aberta na tela (ela pode estar fora do novo contexto); o atendimento em si não é transferido nem encerrado.
+  const epocaVista = useRef(epocaDeTroca);
+  useEffect(() => {
+    if (epocaVista.current !== epocaDeTroca) {
+      epocaVista.current = epocaDeTroca;
+      setItemSelecionado(null);
+    }
+  }, [epocaDeTroca]);
   const semConexao = Object.values(errosDeRede).some((e) => e.semConexao);
   const { estado: estadoDaConexao, pulso } = useEstadoDaConexao(semConexao);
 
@@ -184,6 +206,11 @@ function Atendimento({ api, saidaManual, intervaloFilaMs, intervaloConversaMs, i
       setErroDeAcao((atual) => (atual?.semConexao ? null : atual));
     }
   }, [estadoDaConexao]);
+
+  // H06-UI-08: o erro de uma AÇÃO pertence à conversa e à área em que aconteceu; ao trocar de conversa ou de área ele não persiste como se fosse da nova tela. (Falha de conexão tem ciclo próprio, acima.)
+  useEffect(() => {
+    setErroDeAcao((atual) => (atual === null || atual.semConexao ? atual : null));
+  }, [itemSelecionado, area]);
 
   const aoAlterar = useCallback(() => setVersaoDaLista((v) => v + 1), []);
 
@@ -243,7 +270,7 @@ function Atendimento({ api, saidaManual, intervaloFilaMs, intervaloConversaMs, i
   const naAreaDeIntegracoes = podeVerIntegracao && area === 'integracoes';
   const podeVerFluxo = me !== null && podeVerFluxos(me);
   const naAreaDeFluxos = podeVerFluxo && area === 'fluxos';
-  const podeVerConfiguracoes = me !== null && (podeVerUsuarios(me) || podeVerIa(me));
+  const podeVerConfiguracoes = me !== null && (podeVerUsuarios(me) || podeVerIa(me) || podeVerEstrutura(me));
   const naAreaDeConfiguracoes = podeVerConfiguracoes && area === 'configuracoes';
   const foraDoAtendimento = naAreaDeConhecimento || naAreaDeIntegracoes || naAreaDeFluxos || naAreaDeConfiguracoes;
 
@@ -295,6 +322,7 @@ function Atendimento({ api, saidaManual, intervaloFilaMs, intervaloConversaMs, i
           </nav>
         )}
         <div className="topo-usuario">
+          <SeletorDeContexto />
           {me && <span>{me.displayName}</span>}
           <button type="button" className="btn" aria-expanded={trocandoSenha} onClick={() => setTrocandoSenha((aberto) => !aberto)}>
             Trocar senha
@@ -362,7 +390,7 @@ function Atendimento({ api, saidaManual, intervaloFilaMs, intervaloConversaMs, i
 
       {podeVerConhecimento && conhecimentoAberto && <Conhecimento api={api} oculto={!naAreaDeConhecimento} />}
       {podeVerIntegracao && integracoesAberta && me && <Integracoes api={api} me={me} oculto={!naAreaDeIntegracoes} />}
-      {podeVerConfiguracoes && configuracoesAberta && me && <Configuracoes api={api} me={me} oculto={!naAreaDeConfiguracoes} />}
+      {podeVerConfiguracoes && configuracoesAberta && me && <Configuracoes api={api} me={me} oculto={!naAreaDeConfiguracoes} onEstruturaAlterada={recarregarContexto} />}
       {podeVerFluxo && fluxosAberta && me && (
         <Suspense fallback={<p className="discreto">Carregando o editor de fluxos...</p>}>
           <Fluxos api={api} me={me} oculto={!naAreaDeFluxos} />

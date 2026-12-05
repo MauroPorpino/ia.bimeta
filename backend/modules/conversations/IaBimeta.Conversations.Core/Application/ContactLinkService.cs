@@ -35,9 +35,11 @@ public sealed class ContactLinkService : IContactLinkCommands
     private readonly IRequestContextAccessor _context;
     private readonly IEmbeddedContextQuery _embedded;
     private readonly TimeProvider _clock;
+    private readonly IStructureOperationGate? _structureGate;
 
-    public ContactLinkService(IContactLinkStore store, IRequestContextAccessor context, IEmbeddedContextQuery embedded, TimeProvider clock)
+    public ContactLinkService(IContactLinkStore store, IRequestContextAccessor context, IEmbeddedContextQuery embedded, TimeProvider clock, IStructureOperationGate? structureGate = null)
     {
+        _structureGate = structureGate;
         _store = store;
         _context = context;
         _embedded = embedded;
@@ -120,6 +122,7 @@ public sealed class ContactLinkService : IContactLinkCommands
                     return ((AgentLinkResult?)null, (IReadOnlyCollection<EventEnvelope>)Array.Empty<EventEnvelope>());
                 }
 
+                await RequireStructureOperationalAsync(trabalho, contexto, autorizado, cancellationToken);
                 var (compartilhado, eventos) = await ApplyLinksAsync(
                     trabalho, contexto, autorizado.Connection, autorizado.Organization, cliente, new[] { autorizado.Contact }, LinkOrigin.Agent, ActorKind.User, contexto.Principal!.UserId, cancellationToken);
                 return (new AgentLinkResult(compartilhado), eventos);
@@ -141,6 +144,7 @@ public sealed class ContactLinkService : IContactLinkCommands
                     return (false, (IReadOnlyCollection<EventEnvelope>)Array.Empty<EventEnvelope>());
                 }
 
+                await RequireStructureOperationalAsync(trabalho, contexto, autorizado, cancellationToken);
                 var eventos = await ApplyUnlinkAsync(
                     trabalho, contexto, autorizado.Connection, cliente, new[] { autorizado.Contact }, ActorKind.User, contexto.Principal!.UserId, cancellationToken);
                 return (true, eventos);
@@ -154,7 +158,7 @@ public sealed class ContactLinkService : IContactLinkCommands
     /// A decisão do atendente, na ordem do plano: sessão (404), permissão (403), contexto embutido e cliente autorizado na sessão (404). Devolve a conexão da SESSÃO EMBUTIDA, a organização e o contato da sessão de
     /// atendimento, ou <c>null</c>. O <c>customerRef</c> nunca vem do navegador sozinho: só vale se está entre os clientes em foco assinados pelo servidor do sistema externo.
     /// </summary>
-    private async Task<(Guid Connection, Guid Organization, Guid Contact)?> AuthorizeAgentAsync(
+    private async Task<(Guid Connection, Guid Organization, Guid Contact, Guid? BusinessUnit, Guid? Department)?> AuthorizeAgentAsync(
         IContactLinkUnitOfWork trabalho, RequestContext contexto, Guid sessionId, string customerRef, CancellationToken cancellationToken)
     {
         // Só um usuário (sessão embutida) vincula: o contexto de sistema e o de integração não têm "atendente".
@@ -163,13 +167,21 @@ public sealed class ContactLinkService : IContactLinkCommands
             return null;
         }
 
+        // R5-01: as travas vêm ANTES da leitura da sessão. Estrutural do tenant (compartilhada) e, depois, a de LOCALIZAÇÃO desta sessão (compartilhada): a transferência concorrente toma a de localização em modo exclusivo, então a
+        // localização lida abaixo (e usada na autorização por escopo e no gate) é a válida no momento da efetivação, e continua assim até o commit. Sem gate de estrutura (módulo isolado em teste), não há o que coordenar.
+        if (_structureGate is not null)
+        {
+            await trabalho.LockStructureSharedAsync(cancellationToken);
+            await trabalho.LockSessionLocationSharedAsync(sessionId, cancellationToken);
+        }
+
         var sessao = await trabalho.FindSessionAsync(sessionId, cancellationToken);
         if (sessao is null || contexto.IsOutsideEmbeddedScope(sessao.OrganizationId))
         {
             return null;
         }
 
-        contexto.Require(Permission.ConversationManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
         var embutida = await _embedded.GetCurrentAsync(cancellationToken);
         if (embutida is null
@@ -180,7 +192,30 @@ public sealed class ContactLinkService : IContactLinkCommands
             return null;
         }
 
-        return (embutida.ConnectionId, sessao.OrganizationId, sessao.ContactId);
+        return (embutida.ConnectionId, sessao.OrganizationId, sessao.ContactId, sessao.BusinessUnitId, sessao.DepartmentId);
+    }
+
+    /// <summary>
+    /// DE-E06-023: a vinculação e a desvinculação MANUAIS ordinárias do atendente só se efetivam se o contexto estrutural da sessão (organização, unidade, setor e abrangência) opera. A conferência vem DEPOIS da autorização (quem não
+    /// pode agir recebe 404/403 como antes, sem oráculo) e acontece sob a trava estrutural compartilhada, na transação do efeito: nada é gravado se não opera (o vínculo anterior, o histórico e a auditoria ficam como estavam) e, se a
+    /// estrutura é inativada ou a abrangência retirada logo depois, a alteração concorrente espera esta confirmar. Não passam por aqui: a chamada assinada do servidor do sistema externo (contrato de integração aprovado), a
+    /// revogação do acesso do cliente na sessão embutida, o consentimento e a recepção de mensagens.
+    /// </summary>
+    private async Task RequireStructureOperationalAsync(
+        IContactLinkUnitOfWork trabalho, RequestContext contexto, (Guid Connection, Guid Organization, Guid Contact, Guid? BusinessUnit, Guid? Department) alvo, CancellationToken cancellationToken)
+    {
+        if (_structureGate is null)
+        {
+            return;
+        }
+
+        // As travas (estrutural e de localização da sessão) já foram tomadas em AuthorizeAgentAsync, antes de ler a localização que `alvo` carrega.
+        var estado = await _structureGate.GetAsync(contexto.TenantId, alvo.Organization, alvo.BusinessUnit, alvo.Department, cancellationToken);
+        if (!estado.IsOperational)
+        {
+            throw new StructureNotOperationalException(
+                "O vínculo do cliente não foi alterado: o contexto estrutural do atendimento (organização, unidade, setor ou abrangência) está inativo ou indisponível. O vínculo existente e o histórico foram preservados; repita a ação depois da reativação.");
+        }
     }
 
     private async Task<(bool Shared, IReadOnlyCollection<EventEnvelope> Events)> ApplyLinksAsync(

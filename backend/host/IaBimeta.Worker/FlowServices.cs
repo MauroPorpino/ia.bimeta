@@ -57,6 +57,9 @@ internal sealed class FlowExecutor
     private readonly ILogger<FlowExecutor> _logger;
     private readonly string _owner = $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}";
 
+    // R5-04: tenants vistos suspensos neste processo e até quando ficam fora da lista de devidos (um minuto): sem isso um tenant suspenso, com instâncias sempre devidas, ocuparia os primeiros lugares da lista a cada ciclo.
+    private readonly Dictionary<Guid, DateTimeOffset> _suspensosAte = new();
+
     public FlowExecutor(IServiceScopeFactory scopes, IMessagingScopeInitializer initializer, WorkflowsOptions options, TimeProvider clock, ILogger<FlowExecutor> logger)
     {
         _scopes = scopes;
@@ -66,13 +69,24 @@ internal sealed class FlowExecutor
         _logger = logger;
     }
 
+    private IReadOnlyCollection<Guid> ForaDaLista()
+    {
+        var agora = _clock.GetUtcNow();
+        foreach (var vencido in _suspensosAte.Where(p => p.Value <= agora).Select(p => p.Key).ToList())
+        {
+            _suspensosAte.Remove(vencido);
+        }
+
+        return _suspensosAte.Keys.ToList();
+    }
+
     /// <summary>Um ciclo. Devolve quantas instâncias reivindicou e rodou, somando os tenants.</summary>
     public async Task<int> RunOnceAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<Guid> tenants;
         await using (var escopo = _scopes.CreateAsyncScope())
         {
-            tenants = await escopo.ServiceProvider.GetRequiredService<IFlowRuntimeStore>().ListTenantsWithDueAsync(_clock.GetUtcNow(), _options.ExecutorBatchSize, cancellationToken);
+            tenants = await escopo.ServiceProvider.GetRequiredService<IFlowRuntimeStore>().ListTenantsWithDueAsync(_clock.GetUtcNow(), _options.ExecutorBatchSize, cancellationToken, ForaDaLista());
         }
 
         if (tenants.Count == 0)
@@ -95,6 +109,7 @@ internal sealed class FlowExecutor
                 _initializer.Initialize(escopo, new TenantId(tenant), "workflows-executor");
                 if (!(await escopo.ServiceProvider.GetRequiredService<ITenantOperationGate>().GetAsync(new TenantId(tenant), cancellationToken)).IsOperational)
                 {
+                    _suspensosAte[tenant] = _clock.GetUtcNow().AddMinutes(1);
                     continue; // empresa suspensa: nenhuma instância de fluxo avança (Etapa 02)
                 }
 

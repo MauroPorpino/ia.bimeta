@@ -35,6 +35,12 @@ public sealed class TenancyDbContext : DbContext
 
     public DbSet<Department> Departments => Set<Department>();
 
+    public DbSet<DepartmentCoverage> DepartmentCoverages => Set<DepartmentCoverage>();
+
+    public DbSet<DepartmentServiceEpoch> DepartmentServiceEpochs => Set<DepartmentServiceEpoch>();
+
+    public DbSet<StructureChange> StructureChanges => Set<StructureChange>();
+
     // O EF reavalia esta propriedade a cada execução de consulta (membro do DbContext no filtro global).
     private TenantId TenantAtual => _contexto.GetRequired().TenantId;
 
@@ -47,10 +53,16 @@ public sealed class TenancyDbContext : DbContext
         modelBuilder.ApplyConfiguration(new OrganizationConfiguration());
         modelBuilder.ApplyConfiguration(new BusinessUnitConfiguration());
         modelBuilder.ApplyConfiguration(new DepartmentConfiguration());
+        modelBuilder.ApplyConfiguration(new DepartmentCoverageConfiguration());
+        modelBuilder.ApplyConfiguration(new DepartmentServiceEpochConfiguration());
+        modelBuilder.ApplyConfiguration(new StructureChangeConfiguration());
 
         modelBuilder.Entity<Organization>().HasQueryFilter(o => o.TenantId == TenantAtual);
         modelBuilder.Entity<BusinessUnit>().HasQueryFilter(u => u.TenantId == TenantAtual);
         modelBuilder.Entity<Department>().HasQueryFilter(d => d.TenantId == TenantAtual);
+        modelBuilder.Entity<DepartmentCoverage>().HasQueryFilter(c => c.TenantId == TenantAtual);
+        modelBuilder.Entity<DepartmentServiceEpoch>().HasQueryFilter(c => c.TenantId == TenantAtual);
+        modelBuilder.Entity<StructureChange>().HasQueryFilter(c => c.TenantId == TenantAtual);
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)

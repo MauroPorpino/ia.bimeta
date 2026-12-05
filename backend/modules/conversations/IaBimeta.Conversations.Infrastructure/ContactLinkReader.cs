@@ -1,3 +1,4 @@
+using IaBimeta.SharedKernel;
 using IaBimeta.Conversations.Application;
 using IaBimeta.Conversations.Domain;
 using Microsoft.EntityFrameworkCore;
@@ -40,13 +41,19 @@ internal sealed class ContactLinkReader : IContactLinkReader
     }
 
     public async Task<IReadOnlyList<LinkedSessionRow>> ListSessionsAsync(
-        Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, SessionCursor? after, int take, CancellationToken cancellationToken)
+        Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, SessionCursor? after, int take, StructureScope? scope, CancellationToken cancellationToken)
     {
         // A comparação de linha (last_message_at, id) < (cursor) dá a paginação estável por chave; o filtro de tenant continua valendo por cima do SQL direto.
         IQueryable<ServiceSession> sessoes = after is { } cursor
             ? _db.Sessions.FromSqlInterpolated($"SELECT * FROM conversations.service_sessions WHERE (last_message_at, id) < ({cursor.LastMessageAt}, {cursor.Id})")
             : _db.Sessions;
         var contatos = LinkedContacts(connectionId, organizationId, customerRefs);
+        if (scope is not null)
+        {
+            // E06-01: a abrangência estrutural do usuário entra ANTES da ordenação e do corte da página (a autorização por cliente nunca amplia a abrangência empresarial).
+            sessoes = scope.Apply(sessoes, s => s.OrganizationId, s => s.BusinessUnitId, s => s.DepartmentId);
+        }
+
 
         return await sessoes.AsNoTracking()
             .Where(s => s.OrganizationId == organizationId && contatos.Contains(s.ContactId))
@@ -56,9 +63,15 @@ internal sealed class ContactLinkReader : IContactLinkReader
             .ToListAsync(cancellationToken);
     }
 
-    public Task<bool> IsSessionLinkedAsync(Guid sessionId, Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, CancellationToken cancellationToken)
+    public Task<bool> IsSessionLinkedAsync(Guid sessionId, Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, StructureScope? scope, CancellationToken cancellationToken)
     {
         var contatos = LinkedContacts(connectionId, organizationId, customerRefs);
-        return _db.Sessions.AsNoTracking().AnyAsync(s => s.Id == sessionId && s.OrganizationId == organizationId && contatos.Contains(s.ContactId), cancellationToken);
+        var sessoes = _db.Sessions.AsNoTracking().AsQueryable();
+        if (scope is not null)
+        {
+            sessoes = scope.Apply(sessoes, s => s.OrganizationId, s => s.BusinessUnitId, s => s.DepartmentId);
+        }
+
+        return sessoes.AnyAsync(s => s.Id == sessionId && s.OrganizationId == organizationId && contatos.Contains(s.ContactId), cancellationToken);
     }
 }

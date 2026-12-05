@@ -65,7 +65,7 @@ internal sealed class ContactLinkUnitOfWork : IContactLinkUnitOfWork
     public Task<LinkSessionInfo?> FindSessionAsync(Guid sessionId, CancellationToken cancellationToken) =>
         _db.Sessions.AsNoTracking()
             .Where(s => s.Id == sessionId)
-            .Select(s => new LinkSessionInfo(s.OrganizationId, s.ContactId))
+            .Select(s => new LinkSessionInfo(s.OrganizationId, s.ContactId, s.BusinessUnitId, s.DepartmentId))
             .FirstOrDefaultAsync(cancellationToken);
 
     public async Task LockAsync(Guid connectionId, string customerRef, IReadOnlyCollection<Guid> contactIds, CancellationToken cancellationToken)
@@ -80,6 +80,18 @@ internal sealed class ContactLinkUnitOfWork : IContactLinkUnitOfWork
             var chaveDoContato = $"contact-link:{tenant:N}:{connectionId:N}:contact:{contato:N}";
             await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({chaveDoContato}, 0))", cancellationToken);
         }
+    }
+
+    public async Task LockStructureSharedAsync(CancellationToken cancellationToken)
+    {
+        var chave = StructureLock.KeyFor(_db.CurrentTenantValue);
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock_shared(hashtextextended({chave}, 0))", cancellationToken);
+    }
+
+    public async Task LockSessionLocationSharedAsync(Guid sessionId, CancellationToken cancellationToken)
+    {
+        var chave = SessionLocationLock.KeyFor(_db.CurrentTenantValue, sessionId);
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock_shared(hashtextextended({chave}, 0))", cancellationToken);
     }
 
     public async Task<IReadOnlyList<ContactExternalLink>> ListActiveByCustomerAsync(Guid connectionId, string customerRef, CancellationToken cancellationToken) =>

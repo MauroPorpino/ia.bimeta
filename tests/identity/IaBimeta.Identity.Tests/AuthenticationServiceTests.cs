@@ -33,7 +33,7 @@ public class AuthenticationServiceTests
 
         public EmbeddedEmMemoria Embedded { get; } = new();
 
-        public SessionAuthenticator Autenticador => new(Dados, Embedded, Tenants, Relogio);
+        public SessionAuthenticator Autenticador => new(Dados, Embedded, Tenants, Relogio, new LeitorDeVinculosVazio());
 
         public User NovoUsuario(string email = "ana@exemplo.com", string senha = Senhas.Valida, TenantInfo? tenant = null, string? hash = null)
         {
@@ -367,6 +367,47 @@ public class AuthenticationServiceTests
         Assert.Equal(0, c.Dados.BuscasDeSessao);
     }
 
+    // R4-04: o leitor de vínculos é OBRIGATÓRIO e a falta ou a falha dele nunca viram "organização inteira".
+
+    [Fact]
+    public void O_leitor_de_vinculos_ausente_e_recusado_na_composicao_falha_segura()
+    {
+        var c = new Cenario();
+        Assert.Throws<ArgumentNullException>(() => new SessionAuthenticator(c.Dados, c.Embedded, c.Tenants, c.Relogio, null!));
+    }
+
+    [Fact]
+    public async Task A_falha_na_leitura_dos_vinculos_nao_autentica_com_abrangencia_ampliada()
+    {
+        var c = new Cenario();
+        c.NovoUsuario();
+        var login = await c.Autenticacao.LoginAsync("lab-a", "ana@exemplo.com", Senhas.Valida);
+        var autenticador = new SessionAuthenticator(c.Dados, c.Embedded, c.Tenants, c.Relogio, new LeitorDeVinculosQueFalha());
+
+        // A exceção propaga (a requisição falha); nunca se devolve um principal com a lista vazia.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => autenticador.AuthenticateAsync(login.Token));
+    }
+
+    [Fact]
+    public async Task Leitura_bem_sucedida_sem_vinculos_e_a_organizacao_inteira_e_com_vinculos_restringe_e_a_mudanca_vale_na_mesma_sessao()
+    {
+        var c = new Cenario();
+        c.NovoUsuario();
+        var login = await c.Autenticacao.LoginAsync("lab-a", "ana@exemplo.com", Senhas.Valida);
+        var org = Guid.NewGuid();
+        var unidade = Guid.NewGuid();
+
+        var semVinculos = await new SessionAuthenticator(c.Dados, c.Embedded, c.Tenants, c.Relogio, new LeitorDeVinculosVazio()).AuthenticateAsync(login.Token);
+        Assert.Empty(semVinculos!.StructureLinks ?? []);
+
+        var restrito = await new SessionAuthenticator(c.Dados, c.Embedded, c.Tenants, c.Relogio, new LeitorDeVinculosFixo(new StructureLink(org, unidade, null))).AuthenticateAsync(login.Token);
+        Assert.Equal(new[] { new StructureLink(org, unidade, null) }, restrito!.StructureLinks);
+
+        // Lido a cada requisição: o MESMO token, com outro leitor (vínculo revogado), já enxerga a mudança (sem cache).
+        var revogado = await new SessionAuthenticator(c.Dados, c.Embedded, c.Tenants, c.Relogio, new LeitorDeVinculosVazio()).AuthenticateAsync(login.Token);
+        Assert.Empty(revogado!.StructureLinks ?? []);
+    }
+
     [Fact]
     public async Task Tenant_suspenso_depois_do_login_invalida_a_sessao()
     {
@@ -376,7 +417,7 @@ public class AuthenticationServiceTests
         var login = await c.Autenticacao.LoginAsync("lab-c", "ana@exemplo.com", Senhas.Valida);
         Assert.NotNull(await c.Autenticador.AuthenticateAsync(login.Token));
 
-        var autenticador = new SessionAuthenticator(c.Dados, c.Embedded, new TenantSuspensoDiretorio(tenantQueSeraSuspenso.TenantId), c.Relogio);
+        var autenticador = new SessionAuthenticator(c.Dados, c.Embedded, new TenantSuspensoDiretorio(tenantQueSeraSuspenso.TenantId), c.Relogio, new LeitorDeVinculosVazio());
 
         Assert.Null(await autenticador.AuthenticateAsync(login.Token));
     }
@@ -391,10 +432,10 @@ public class AuthenticationServiceTests
         var antes = await c.Autenticacao.LoginAsync("lab-r", "ana@exemplo.com", Senhas.Valida);
         var reativadaEm = c.Relogio.GetUtcNow().AddMinutes(10);
 
-        var depoisDaReativacao = new SessionAuthenticator(c.Dados, c.Embedded, new TenantReativadoDiretorio(tenant.TenantId, reativadaEm), c.Relogio);
+        var depoisDaReativacao = new SessionAuthenticator(c.Dados, c.Embedded, new TenantReativadoDiretorio(tenant.TenantId, reativadaEm), c.Relogio, new LeitorDeVinculosVazio());
         Assert.Null(await depoisDaReativacao.AuthenticateAsync(antes.Token)); // iniciada ANTES da reativação: nunca volta a valer
 
-        var marcaAntiga = new SessionAuthenticator(c.Dados, c.Embedded, new TenantReativadoDiretorio(tenant.TenantId, c.Relogio.GetUtcNow().AddMinutes(-10)), c.Relogio);
+        var marcaAntiga = new SessionAuthenticator(c.Dados, c.Embedded, new TenantReativadoDiretorio(tenant.TenantId, c.Relogio.GetUtcNow().AddMinutes(-10)), c.Relogio, new LeitorDeVinculosVazio());
         Assert.NotNull(await marcaAntiga.AuthenticateAsync(antes.Token)); // a reativação anterior ao início da sessão não a atinge
     }
 

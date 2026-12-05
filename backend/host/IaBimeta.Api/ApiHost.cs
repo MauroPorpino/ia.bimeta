@@ -77,6 +77,9 @@ public static class ApiHost
         // Falha na partida se algum recurso de desenvolvimento estiver ligado fora do ambiente Development.
         var desenvolvimento = DevelopmentOnlyGuard.Resolve(builder.Environment, builder.Configuration);
 
+        // E06-R3-01: as travas consultivas (transferência x desativação de estrutura, admissão de usuários) só coordenam dentro de UM banco: sem provar que Tenancy, Identity e Conversations usam o mesmo banco, a partida falha.
+        SharedDatabaseGuard.Require(modulo => ResolveConnectionString(builder.Configuration, modulo));
+
         // O RequestContext é estabelecido só aqui, no host (TEN-1).
         builder.Services.AddScoped<RequestContextHolder>();
         builder.Services.AddScoped<IRequestContextAccessor>(provider => provider.GetRequiredService<RequestContextHolder>());
@@ -335,12 +338,14 @@ public static class ApiHost
 
     // Todos os módulos usam o mesmo banco por enquanto: a string própria do módulo, se houver, senão a padrão
     // e, por compatibilidade, a do Tenancy (a primeira a existir).
+    // A string EFETIVA de um módulo: a própria do módulo, senão a padrão e, por compatibilidade, a do Tenancy (a primeira a existir). É a MESMA regra que a guarda do banco compartilhado usa (E06-R3-01).
+    private static string? ResolveConnectionString(IConfiguration configuracao, string module) =>
+        configuracao.GetConnectionString(module) ?? configuracao.GetConnectionString("Default") ?? configuracao.GetConnectionString("Tenancy");
+
     private static string ConnectionStringOf(IServiceProvider provider, string module)
     {
         var configuracao = provider.GetRequiredService<IConfiguration>();
-        var texto = configuracao.GetConnectionString(module)
-            ?? configuracao.GetConnectionString("Default")
-            ?? configuracao.GetConnectionString("Tenancy")
+        var texto = ResolveConnectionString(configuracao, module)
             ?? throw new InvalidOperationException($"A string de conexão 'ConnectionStrings:{module}' (ou 'Default') não está configurada.");
         return WithApplicationName(texto, "IaBimeta.Api");
     }

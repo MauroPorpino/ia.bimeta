@@ -1,6 +1,8 @@
 using IaBimeta.Conversations.Application;
 using IaBimeta.Conversations.Contracts;
 using IaBimeta.Conversations.Contracts.Queries;
+using IaBimeta.Conversations.Domain;
+using IaBimeta.SharedKernel;
 using Microsoft.EntityFrameworkCore;
 
 namespace IaBimeta.Conversations.Infrastructure;
@@ -19,7 +21,7 @@ internal sealed class OutboundDispatchReader : IOutboundDispatchReader
     }
 
     public async Task<IReadOnlyList<UndeliveredOutboundView>> ListUndeliveredAsync(
-        IReadOnlyCollection<Guid>? organizationIds, DateTimeOffset createdBefore, int take, CancellationToken cancellationToken)
+        IReadOnlyCollection<Guid>? organizationIds, StructureScope? scope, DateTimeOffset createdBefore, int take, CancellationToken cancellationToken)
     {
         var pendentes = new[] { DeliveryState.Requested, DeliveryState.Queued, DeliveryState.Sending };
         var consulta =
@@ -27,7 +29,7 @@ internal sealed class OutboundDispatchReader : IOutboundDispatchReader
             where mensagem.Direction == MessageDirection.Outbound
                 && mensagem.DeliveryState != null && pendentes.Contains(mensagem.DeliveryState.Value)
                 && mensagem.CreatedAt < createdBefore
-            join sessao in _db.Sessions.AsNoTracking() on mensagem.SessionId equals sessao.Id
+            join sessao in Escopo(_db.Sessions.AsNoTracking(), scope) on mensagem.SessionId equals sessao.Id
             select new { mensagem, sessao.OrganizationId };
 
         if (organizationIds is not null)
@@ -41,6 +43,9 @@ internal sealed class OutboundDispatchReader : IOutboundDispatchReader
             .ToList();
     }
 
+    private static IQueryable<ServiceSession> Escopo(IQueryable<ServiceSession> sessoes, StructureScope? scope) =>
+        scope is null ? sessoes : scope.Apply(sessoes, s => s.OrganizationId, s => s.BusinessUnitId, s => s.DepartmentId);
+
     public async Task<OutboundDispatchView?> FindAsync(Guid messageId, CancellationToken cancellationToken)
     {
         var linha = await (
@@ -48,7 +53,7 @@ internal sealed class OutboundDispatchReader : IOutboundDispatchReader
             where mensagem.Id == messageId && mensagem.Direction == MessageDirection.Outbound
             join sessao in _db.Sessions.AsNoTracking() on mensagem.SessionId equals sessao.Id
             join contato in _db.Contacts.AsNoTracking() on sessao.ContactId equals contato.Id
-            select new { mensagem, contato.ExternalRef })
+            select new { mensagem, contato.ExternalRef, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (linha is null)
@@ -79,6 +84,9 @@ internal sealed class OutboundDispatchReader : IOutboundDispatchReader
             linha.mensagem.ChannelData,
             arquivo,
             linha.mensagem.Kind,
-            linha.mensagem.ReplyKind);
+            linha.mensagem.ReplyKind,
+            linha.OrganizationId,
+            linha.BusinessUnitId,
+            linha.DepartmentId);
     }
 }

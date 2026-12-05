@@ -57,6 +57,11 @@ namespace IaBimeta.Audit.Infrastructure.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("outcome");
 
+                    b.Property<string>("Reason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("reason");
+
                     b.Property<string>("ResourceId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")

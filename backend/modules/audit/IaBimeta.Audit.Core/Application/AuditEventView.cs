@@ -12,8 +12,9 @@ public sealed record AuditEventView(
     string Operation,
     string ResourceType,
     string? ResourceId,
-    AuditOutcome Outcome)
+    AuditOutcome Outcome,
+    string? Reason = null)
 {
     internal static AuditEventView From(AuditEvent evento) =>
-        new(evento.Id, evento.OccurredAt, evento.ActorUserId, evento.ActorOrigin, evento.Operation, evento.ResourceType, evento.ResourceId, evento.Outcome);
+        new(evento.Id, evento.OccurredAt, evento.ActorUserId, evento.ActorOrigin, evento.Operation, evento.ResourceType, evento.ResourceId, evento.Outcome, evento.Reason);
 }

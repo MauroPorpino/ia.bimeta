@@ -19,19 +19,27 @@ public sealed class HeadquartersAlreadyExistsException : Exception
 public sealed class DuplicateDepartmentNameException : Exception
 {
     public DuplicateDepartmentNameException(string name)
-        : base($"Já existe um setor chamado '{name}' nesta unidade.")
+        : base($"Já existe um setor com este nome nesta unidade (ou, se o setor é direto na organização, nesta organização): '{name}'.")
     {
     }
 }
 
-/// <summary>
-/// O recurso não existe no tenant ou o usuário não pode nem enxergá-lo. As duas situações são indistinguíveis de
-/// propósito, para não revelar a existência do recurso (TEN-2).
-/// </summary>
 public sealed class TenancyResourceNotFoundException : Exception
 {
     public TenancyResourceNotFoundException(string resource)
         : base($"{resource} não encontrada.")
     {
     }
+}
+
+/// <summary>Regra de negócio da estrutura violada (409): última organização ativa, subordinado de estrutura inativa etc.</summary>
+public sealed class StructureRuleException : Exception
+{
+    public StructureRuleException(string code, string message)
+        : base(message)
+    {
+        Code = code;
+    }
+
+    public string Code { get; }
 }

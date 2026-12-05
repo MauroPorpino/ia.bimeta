@@ -9,7 +9,24 @@ import type {
   AdmitUserRequest,
   IssuedToken,
   ListUsersParams,
-  OrganizationSummary,
+  BusinessUnitRequest,
+  BusinessUnitResponse,
+  CoverageRequest,
+  DepartmentRequest,
+  DepartmentResponse,
+  EmbeddedConnection,
+  ListDepartmentsParams,
+  ListStructureParams,
+  MappedStructureKind,
+  OrganizationRequest,
+  OrganizationResponse,
+  StructureChange,
+  StructureLink,
+  StructureLinkRequest,
+  StructureMapping,
+  StructureMappingRequest,
+  StructureMappingResolution,
+  StructureStatusRequest,
   PermissionCatalog,
   PermissionEffect,
   UserDetail,
@@ -366,6 +383,10 @@ export function createApi(opcoes: ApiOptions = {}) {
   const rotaLacuna = (lacunaId: string) => `/agents/knowledge-gaps/${encodeURIComponent(lacunaId)}`;
   const rotaUsuario = (id: string) => `/users/${encodeURIComponent(id)}`;
   const rotaConexao = (id: string) => `/capabilities/connections/${encodeURIComponent(id)}`;
+  const rotaOrg = (id: string) => `/organizations/${encodeURIComponent(id)}`;
+  const rotaUnidade = (id: string) => `/business-units/${encodeURIComponent(id)}`;
+  const rotaSetor = (id: string) => `/departments/${encodeURIComponent(id)}`;
+  const rotaMapeamentos = (conexaoId: string) => `/embedded/connections/${encodeURIComponent(conexaoId)}/structure-mappings`;
   const rotaOperacao = (id: string) => `/capabilities/definitions/${encodeURIComponent(id)}`;
 
   /** Uma versão da definição que pode não existir: o 404 do servidor ("não há rascunho" ou "não há publicada") vira `null`; qualquer outro erro continua erro. */
@@ -390,7 +411,7 @@ export function createApi(opcoes: ApiOptions = {}) {
     redefinirSenha: (pedido: RedeemPasswordResetRequest) => requisitar<void>('POST', '/auth/password-reset/redeem', { corpo: pedido, semSessao: true }),
 
     // ---- Configurações → Usuários. Os tokens (primeiro acesso, redefinição) voltam em claro UMA vez: quem chama os mostra e os descarta.
-    listarOrganizacoes: () => requisitar<OrganizationSummary[]>('GET', '/organizations'),
+    listarOrganizacoes: (p: ListStructureParams = {}) => requisitar<OrganizationResponse[]>('GET', '/organizations', { consulta: { search: p.search?.trim(), active: p.active } }),
     usoDeUsuarios: () => requisitar<UserUsage>('GET', '/users/usage'),
     catalogoDePermissoes: () => requisitar<PermissionCatalog>('GET', '/users/permission-catalog'),
     listarUsuarios: (p: ListUsersParams = {}) =>
@@ -399,26 +420,67 @@ export function createApi(opcoes: ApiOptions = {}) {
     admitirUsuario: (organizationId: string, pedido: AdmitUserRequest) =>
       requisitar<AdmissionResult>('POST', `/organizations/${encodeURIComponent(organizationId)}/users/admissions`, { corpo: pedido }),
     editarUsuario: (id: string, dados: { email: string; displayName: string }) => requisitar<UserListItem>('PUT', rotaUsuario(id), { corpo: dados }),
-    desativarUsuario: (id: string) => requisitar<void>('POST', `${rotaUsuario(id)}/deactivate`),
+    // H06-UI-09: as operações sensíveis de usuário levam a confirmação (sempre true: só são chamadas depois do diálogo de confirmação) e o motivo; o servidor valida os dois.
+    desativarUsuario: (id: string, motivo?: string) => requisitar<void>('POST', `${rotaUsuario(id)}/deactivate`, { corpo: { confirmed: true, reason: motivo } }),
     reativarUsuario: (id: string) => requisitar<void>('POST', `${rotaUsuario(id)}/reactivate`),
     emitirPrimeiroAcesso: (id: string) => requisitar<IssuedToken>('POST', `${rotaUsuario(id)}/first-access`),
     cancelarTokenDoUsuario: (id: string) => requisitar<void>('DELETE', `${rotaUsuario(id)}/tokens`),
     cancelarAdmissao: (id: string) => requisitar<void>('POST', `${rotaUsuario(id)}/admission/cancel`),
     readmitirUsuario: (id: string) => requisitar<AdmissionResult>('POST', `${rotaUsuario(id)}/admission/readmit`),
-    definirPerfilNaOrganizacao: (organizationId: string, id: string, role: string) =>
-      requisitar<void>('PUT', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/role`, { corpo: { role } }),
-    retirarVinculoComOrganizacao: (organizationId: string, id: string) =>
-      requisitar<void>('DELETE', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/role`),
-    definirPermissaoDoUsuario: (id: string, organizationId: string | null, permission: string, effect: PermissionEffect) =>
-      requisitar<void>('PUT', `${rotaUsuario(id)}/permissions`, { corpo: { organizationId, permission, effect } }),
-    removerPersonalizacaoDaPermissao: (id: string, permission: string, organizationId: string | null) =>
-      requisitar<void>('DELETE', `${rotaUsuario(id)}/permissions`, { consulta: { permission, organizationId: organizationId ?? undefined } }),
-    restaurarPermissoesDoPerfil: (id: string, escopo: { allScopes: boolean; organizationId: string | null }) =>
-      requisitar<void>('POST', `${rotaUsuario(id)}/permissions/reset`, { corpo: escopo }),
+    definirPerfilNaOrganizacao: (organizationId: string, id: string, role: string, motivo?: string) =>
+      requisitar<void>('PUT', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/role`, { corpo: { role, confirmed: true, reason: motivo } }),
+    retirarVinculoComOrganizacao: (organizationId: string, id: string, motivo?: string) =>
+      requisitar<void>('DELETE', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/role`, { consulta: { confirmed: true, reason: motivo } }),
+    definirPermissaoDoUsuario: (id: string, organizationId: string | null, permission: string, effect: PermissionEffect, motivo?: string) =>
+      requisitar<void>('PUT', `${rotaUsuario(id)}/permissions`, { corpo: { organizationId, permission, effect, confirmed: true, reason: motivo } }),
+    removerPersonalizacaoDaPermissao: (id: string, permission: string, organizationId: string | null, motivo?: string) =>
+      requisitar<void>('DELETE', `${rotaUsuario(id)}/permissions`, { consulta: { permission, organizationId: organizationId ?? undefined, confirmed: true, reason: motivo } }),
+    restaurarPermissoesDoPerfil: (id: string, escopo: { allScopes: boolean; organizationId: string | null }, motivo?: string) =>
+      requisitar<void>('POST', `${rotaUsuario(id)}/permissions/reset`, { corpo: { ...escopo, confirmed: true, reason: motivo } }),
     redefinirAcessoDoUsuario: (organizationId: string, id: string) =>
       requisitar<IssuedToken>('POST', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/password-reset`),
-    revogarSessoesDoUsuario: (organizationId: string, id: string) =>
-      requisitar<{ revoked: number }>('POST', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/sessions/revoke`),
+    revogarSessoesDoUsuario: (organizationId: string, id: string, motivo?: string) =>
+      requisitar<{ revoked: number }>('POST', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/sessions/revoke`, { corpo: { confirmed: true, reason: motivo } }),
+
+    // ---- Estrutura empresarial (Etapa 06). Sem exclusão: só ativar/desativar, com motivo e confirmação. O servidor valida toda permissão e todo escopo.
+    criarOrganizacao: (pedido: OrganizationRequest) => requisitar<OrganizationResponse>('POST', '/organizations', { corpo: pedido }),
+    editarOrganizacao: (id: string, pedido: OrganizationRequest) => requisitar<OrganizationResponse>('PUT', rotaOrg(id), { corpo: pedido }),
+    situacaoDaOrganizacao: (id: string, pedido: StructureStatusRequest) => requisitar<void>('POST', `${rotaOrg(id)}/status`, { corpo: pedido }),
+    historicoDaOrganizacao: (id: string, take = 50) => requisitar<StructureChange[]>('GET', `${rotaOrg(id)}/changes`, { consulta: { take } }),
+    listarUnidades: (organizationId: string, p: ListStructureParams = {}) =>
+      requisitar<BusinessUnitResponse[]>('GET', `${rotaOrg(organizationId)}/business-units`, { consulta: { search: p.search?.trim(), active: p.active } }),
+    criarUnidade: (organizationId: string, pedido: BusinessUnitRequest) => requisitar<BusinessUnitResponse>('POST', `${rotaOrg(organizationId)}/business-units`, { corpo: pedido }),
+    editarUnidade: (id: string, pedido: BusinessUnitRequest) => requisitar<BusinessUnitResponse>('PUT', rotaUnidade(id), { corpo: pedido }),
+    situacaoDaUnidade: (id: string, pedido: StructureStatusRequest) => requisitar<void>('POST', `${rotaUnidade(id)}/status`, { corpo: pedido }),
+    historicoDaUnidade: (id: string, take = 50) => requisitar<StructureChange[]>('GET', `${rotaUnidade(id)}/changes`, { consulta: { take } }),
+    listarSetores: (p: ListDepartmentsParams = {}) =>
+      requisitar<DepartmentResponse[]>('GET', '/departments', {
+        consulta: { organizationId: p.organizationId, businessUnitId: p.businessUnitId, directOnly: p.directOnly ? true : undefined, search: p.search?.trim(), active: p.active },
+      }),
+    criarSetorNaOrganizacao: (organizationId: string, pedido: DepartmentRequest) => requisitar<DepartmentResponse>('POST', `${rotaOrg(organizationId)}/departments`, { corpo: pedido }),
+    criarSetorNaUnidade: (unitId: string, pedido: DepartmentRequest) => requisitar<DepartmentResponse>('POST', `${rotaUnidade(unitId)}/departments`, { corpo: pedido }),
+    editarSetor: (id: string, pedido: DepartmentRequest) => requisitar<DepartmentResponse>('PUT', rotaSetor(id), { corpo: pedido }),
+    definirAbrangenciaDoSetor: (id: string, pedido: CoverageRequest) => requisitar<DepartmentResponse>('PUT', `${rotaSetor(id)}/coverage`, { corpo: pedido }),
+    situacaoDoSetor: (id: string, pedido: StructureStatusRequest) => requisitar<void>('POST', `${rotaSetor(id)}/status`, { corpo: pedido }),
+    historicoDoSetor: (id: string, take = 50) => requisitar<StructureChange[]>('GET', `${rotaSetor(id)}/changes`, { consulta: { take } }),
+
+    // ---- Vínculos do usuário com unidades e setores: RESTRINGEM o acesso (não concedem permissão nem usam licença)
+    listarVinculosDeEstrutura: (userId: string) => requisitar<StructureLink[]>('GET', `${rotaUsuario(userId)}/structure-links`),
+    criarVinculoDeEstrutura: (userId: string, pedido: StructureLinkRequest) => requisitar<StructureLink>('POST', `${rotaUsuario(userId)}/structure-links`, { corpo: pedido }),
+    removerVinculoDeEstrutura: (userId: string, linkId: string, motivo?: string) =>
+      requisitar<void>('DELETE', `${rotaUsuario(userId)}/structure-links/${encodeURIComponent(linkId)}`, { consulta: { confirmed: true, reason: motivo } }),
+
+    // ---- Mapeamentos externos do Embedded (permissão de tenant EmbedManage). O código externo é TEXTO e vai exatamente como digitado.
+    listarConexoesEmbedded: () => requisitar<EmbeddedConnection[]>('GET', '/embedded/connections'),
+    listarMapeamentos: (conexaoId: string, p: { kind?: MappedStructureKind; search?: string } = {}) =>
+      requisitar<StructureMapping[]>('GET', rotaMapeamentos(conexaoId), { consulta: { kind: p.kind, search: p.search } }),
+    criarMapeamento: (conexaoId: string, pedido: StructureMappingRequest) => requisitar<StructureMapping>('POST', rotaMapeamentos(conexaoId), { corpo: pedido }),
+    editarMapeamento: (conexaoId: string, id: string, externalCode: string) =>
+      requisitar<StructureMapping>('PUT', `${rotaMapeamentos(conexaoId)}/${encodeURIComponent(id)}`, { corpo: { externalCode } }),
+    desativarMapeamento: (conexaoId: string, id: string) => requisitar<StructureMapping>('POST', `${rotaMapeamentos(conexaoId)}/${encodeURIComponent(id)}/disable`),
+    reativarMapeamento: (conexaoId: string, id: string) => requisitar<StructureMapping>('POST', `${rotaMapeamentos(conexaoId)}/${encodeURIComponent(id)}/enable`),
+    resolverMapeamento: (conexaoId: string, kind: MappedStructureKind, code: string) =>
+      requisitar<StructureMappingResolution>('GET', `${rotaMapeamentos(conexaoId)}/resolve`, { consulta: { kind, code } }),
 
     // ---- Fila
     listarMinhasFilas: () => requisitar<ServiceQueue[]>('GET', '/contact-center/me/queues'),

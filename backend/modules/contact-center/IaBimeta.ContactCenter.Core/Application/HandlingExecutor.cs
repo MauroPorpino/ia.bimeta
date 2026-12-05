@@ -61,6 +61,7 @@ public sealed class HandlingExecutor
     private const string ChangedMessage = "O atendimento da conversa mudou depois de a operação ser autorizada (outro responsável). Nada foi alterado: releia e peça de novo.";
     private const string ChangedAfterUnitMessage =
         "O atendimento da conversa mudou depois de a operação ser autorizada (outro responsável), mas a unidade de destino já tinha sido aplicada na conversa e foi mantida.";
+    private const string StructureInactiveMessage = "O contexto estrutural da conversa (organização, unidade, setor ou abrangência) está inativo ou indisponível, ou a operação é anterior à última reativação dele. Nada foi alterado: repita a ação depois da reativação.";
     private const string WithoutBasisMessage = "A operação não registrou o estado do atendimento sobre o qual foi autorizada, e não é executada.";
 
     /// <summary>A operação (na auditoria) do que a transferência não fez porque o atendente de destino já não estava na fila de destino.</summary>
@@ -277,7 +278,7 @@ public sealed class HandlingExecutor
                 try
                 {
                     encaminhamento = await _conversations.TransferAsync(
-                        new TransferSessionCommand(sessao.Id, unidade, pendente.DepartmentId, sessao.StateVersion, pendente.TransferId, TransferReason, cerca, precondicao),
+                        new TransferSessionCommand(sessao.Id, unidade, pendente.DepartmentId, sessao.StateVersion, pendente.TransferId, TransferReason, cerca, precondicao, pendente.StartedAt),
                         cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -317,6 +318,10 @@ public sealed class HandlingExecutor
                             item, pendente, ContactCenterRule.UnitNotAuthorizedForChannel,
                             "A unidade da fila de destino não está entre as autorizadas do número desta conversa.", cancellationToken);
 
+                    case TransferOutcome.StructureNotOperational:
+                        // R4-01: a origem (ou o destino) não opera, ou a operação nasceu antes do último corte: recusa definitiva, nada foi gravado.
+                        throw await CancelAsync(item, pendente, ContactCenterRule.StructureNotOperational, StructureInactiveMessage, cancellationToken);
+
                     default:
                         throw await CancelAsync(
                             item, pendente, ContactCenterRule.TargetUnitNotAllowed,
@@ -349,7 +354,7 @@ public sealed class HandlingExecutor
             try
             {
                 transicao = await _conversations.TransitionAsync(
-                    new TransitionHandlingModeCommand(sessao.Id, modo, responsavel, sessao.StateVersion, transicaoId, pendente.Reason, cerca, precondicaoDepoisDaUnidade),
+                    new TransitionHandlingModeCommand(sessao.Id, modo, responsavel, sessao.StateVersion, transicaoId, pendente.Reason, cerca, precondicaoDepoisDaUnidade, pendente.StartedAt),
                     cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -378,6 +383,16 @@ public sealed class HandlingExecutor
 
                 case TransitionOutcome.SessionNotFound:
                     return await EndBecauseSessionEndedAsync(item, pendente, null, false, cancellationToken);
+
+                case TransitionOutcome.StructureNotOperational:
+                    // R4-01: o contexto da sessão não opera (ou a operação nasceu antes da última reativação dele): recusa DEFINITIVA, a intenção é desfeita (nunca fica pendente para ser efetivada depois da reativação) e o histórico é preservado.
+                    // Se a unidade já foi aplicada nesta operação, o que o Conversations confirmou fica (como em HandlingChanged).
+                    if (!unidadeConfirmada)
+                    {
+                        throw await CancelAsync(item, pendente, ContactCenterRule.StructureNotOperational, StructureInactiveMessage, cancellationToken);
+                    }
+
+                    return await StopAfterUnitAsync(item, pendente, sessao, true, true, StructureInactiveMessage, StructureInactiveMessage, cancellationToken);
 
                 case TransitionOutcome.InvalidTransition when sessao.HandlingMode == modo && sessao.ResponderRef == responsavel:
                     // A devolução à IA de uma sessão que JÁ estava em modo de IA por outra mudança (não por esta operação): o efeito

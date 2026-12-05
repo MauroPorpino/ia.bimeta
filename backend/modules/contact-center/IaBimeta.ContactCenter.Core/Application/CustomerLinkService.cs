@@ -50,7 +50,7 @@ public sealed class CustomerLinkService
             return null;
         }
 
-        contexto.Require(Permission.ConversationManage, item.OrganizationId);
+        contexto.Require(Permission.ConversationManage, item.OrganizationId, item.BusinessUnitId, item.DepartmentId);
         return item;
     }
 

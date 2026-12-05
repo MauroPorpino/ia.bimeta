@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, descreverErro, type ApiClient } from '../api/client';
 import type { CurrentUser, FlowActivation, FlowActivationRequest, FlowOnFailure, WorkflowSummary } from '../api/types';
+import { nomeDaOrganizacaoNoContexto, nomeDaUnidadeNoContexto, useContextoEmpresarial } from '../contexto-empresarial';
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -47,6 +48,7 @@ export function AtivacoesDeFluxo({ api, me, fluxos }: Props) {
   const [aviso, setAviso] = useState<string | null>(null);
   const [criando, setCriando] = useState(false);
   const [editando, setEditando] = useState<FlowActivation | null>(null);
+  const { estrutura } = useContextoEmpresarial();
   const organizacoes = organizacoesDe(me, fluxos);
   const chavesPublicadas = [...new Set(fluxos.filter((f) => f.status === 'Published').map((f) => f.key))];
 
@@ -92,6 +94,7 @@ export function AtivacoesDeFluxo({ api, me, fluxos }: Props) {
           key={editando?.id ?? 'nova'}
           api={api}
           organizacoes={organizacoes}
+          nomeDaOrganizacao={(id) => nomeDaOrganizacaoNoContexto(id, estrutura)}
           chaves={chavesPublicadas}
           ativacao={editando}
           onFeito={async (mensagem) => {
@@ -132,8 +135,8 @@ export function AtivacoesDeFluxo({ api, me, fluxos }: Props) {
                   <code>{a.workflowKey}</code>
                 </td>
                 <td>
-                  Org. {a.organizationId.slice(0, 8)}
-                  {a.businessUnitId ? ` · unidade ${a.businessUnitId.slice(0, 8)}` : ''}
+                  {nomeDaOrganizacaoNoContexto(a.organizationId, estrutura)}
+                  {a.businessUnitId ? ` · ${nomeDaUnidadeNoContexto(a.businessUnitId, estrutura)}` : ''}
                   {a.channelInstanceId ? ` · canal ${a.channelInstanceId.slice(0, 8)}` : ''}
                   {` · prioridade ${a.priority}`}
                 </td>
@@ -160,6 +163,7 @@ export function AtivacoesDeFluxo({ api, me, fluxos }: Props) {
 function FormularioDeAtivacao({
   api,
   organizacoes,
+  nomeDaOrganizacao,
   chaves,
   ativacao,
   onFeito,
@@ -167,6 +171,7 @@ function FormularioDeAtivacao({
 }: {
   api: ApiClient;
   organizacoes: string[];
+  nomeDaOrganizacao: (id: string) => string;
   chaves: string[];
   ativacao: FlowActivation | null;
   onFeito: (mensagem: string) => Promise<void>;
@@ -238,7 +243,7 @@ function FormularioDeAtivacao({
         <select id="ativ-org" value={organizacao} onChange={(e) => setOrganizacao(e.target.value)}>
           {organizacoes.map((o) => (
             <option key={o} value={o}>
-              Organização {o.slice(0, 8)}
+              {nomeDaOrganizacao(o)}
             </option>
           ))}
         </select>

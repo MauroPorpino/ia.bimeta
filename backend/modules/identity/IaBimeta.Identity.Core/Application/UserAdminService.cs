@@ -32,6 +32,7 @@ public sealed class UserAdminService
     private readonly IRequestContextAccessor _context;
     private readonly TimeProvider _clock;
     private readonly IAuditWriter _audit;
+    private readonly IStructureLinkStore? _structureLinks;
 
     public UserAdminService(
         IUserRepository users,
@@ -44,7 +45,8 @@ public sealed class UserAdminService
         IdentityOptions options,
         IRequestContextAccessor context,
         TimeProvider clock,
-        IAuditWriter audit)
+        IAuditWriter audit,
+        IStructureLinkStore? structureLinks = null)
     {
         _users = users;
         _grants = grants;
@@ -57,6 +59,7 @@ public sealed class UserAdminService
         _context = context;
         _clock = clock;
         _audit = audit;
+        _structureLinks = structureLinks;
     }
 
     // Consultas
@@ -120,6 +123,7 @@ public sealed class UserAdminService
 
         var emitido = await _store.RunExclusiveAsync(async ct =>
         {
+            await RevalidateAdmissionAuthorityAsync(contexto, organizationId, role, "identity.user.admit", ct);
             await _guard.RequireIngressAsync(contexto.TenantId, agora, firstAdministrator: false, ct);
             await _users.AddAsync(usuario, concessao, ct);
             return await IssueFirstAccessTokenAsync(contexto.TenantId, usuario.Id, contexto.Principal?.UserId, agora, ct);
@@ -151,6 +155,7 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            await RevalidateAdmissionAuthorityAsync(contexto, organizationId, role, "identity.user.create", ct);
             await _guard.RequireIngressAsync(contexto.TenantId, agora, firstAdministrator: false, ct);
             await _users.AddAsync(usuario, concessao, ct);
             return true;
@@ -169,6 +174,7 @@ public sealed class UserAdminService
 
         var emitido = await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
             if (detalhe.User.Status != UserStatus.Cancelled)
             {
@@ -198,6 +204,7 @@ public sealed class UserAdminService
 
         var emitido = await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
             if (detalhe.User.Status != UserStatus.Pending)
             {
@@ -223,6 +230,7 @@ public sealed class UserAdminService
         const string operacao = "identity.token.cancel";
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             _ = await RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
             await _auth.RevokePasswordResetTokensAsync(contexto.TenantId, userId, _clock.GetUtcNow(), ct);
             return true;
@@ -239,6 +247,7 @@ public sealed class UserAdminService
         var agora = _clock.GetUtcNow();
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             _ = await RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
             var usuario = await _users.FindForUpdateAsync(userId, ct) ?? throw new IdentityResourceNotFoundException("Usuário");
             usuario.CancelAdmission(agora);
@@ -261,6 +270,7 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
             var usuario = await _users.FindForUpdateAsync(userId, ct) ?? throw new IdentityResourceNotFoundException("Usuário");
             var emailAnterior = usuario.Email;
@@ -286,7 +296,7 @@ public sealed class UserAdminService
     // Ativação e desativação
 
     /// <summary>Desativa: impede novos acessos, revoga as sessões e libera a vaga. Preserva histórico, auditoria e concessões. Nunca desativa o último administrador.</summary>
-    public async Task DeactivateAsync(Guid userId, CancellationToken cancellationToken = default)
+    public async Task DeactivateAsync(Guid userId, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
         var contexto = _context.GetRequired();
         const string operacao = "identity.user.deactivate";
@@ -294,6 +304,7 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserStatusManage, operacao, ct);
             var eraAdministrador = IsUsableAdministrator(detalhe);
             var usuario = await _users.FindForUpdateAsync(userId, ct) ?? throw new IdentityResourceNotFoundException("Usuário");
@@ -302,6 +313,7 @@ public sealed class UserAdminService
             await _auth.RevokeSessionsAsync(contexto.TenantId, userId, null, agora, ct);
             await _auth.RevokePasswordResetTokensAsync(contexto.TenantId, userId, agora, ct);
             await EnsureAdministratorRemainsAsync(eraAdministrador, agora, ct);
+            await StoreConfirmationAsync(contexto, sensitive, userId, ct);
             return true;
         }, cancellationToken);
 
@@ -317,6 +329,7 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserStatusManage, operacao, ct);
             if (detalhe.User.Status != UserStatus.Inactive)
             {
@@ -336,7 +349,7 @@ public sealed class UserAdminService
     // Perfis e vínculos organizacionais
 
     /// <summary>Concede (ou troca) o papel do usuário na organização. Não é ingresso: o usuário já pertence ao tenant. Exige as regras de elevação e a proteção do último administrador.</summary>
-    public async Task SetRoleAsync(Guid organizationId, Guid userId, Role role, CancellationToken cancellationToken = default)
+    public async Task SetRoleAsync(Guid organizationId, Guid userId, Role role, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
         var contexto = _context.GetRequired();
         const string operacao = "identity.grant.set";
@@ -347,6 +360,7 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
             await RequireRoleAssignableAsync(contexto, role, organizationId, operacao, userId, ct);
             var eraAdministrador = IsUsableAdministrator(detalhe);
@@ -363,6 +377,7 @@ public sealed class UserAdminService
             }
 
             await EnsureAdministratorRemainsAsync(eraAdministrador, agora, ct);
+            await StoreConfirmationAsync(contexto, sensitive, userId, ct);
             return true;
         }, cancellationToken);
 
@@ -370,7 +385,7 @@ public sealed class UserAdminService
     }
 
     /// <summary>Retira o vínculo do usuário com a organização (e os ajustes individuais desse escopo).</summary>
-    public async Task RevokeRoleAsync(Guid organizationId, Guid userId, CancellationToken cancellationToken = default)
+    public async Task RevokeRoleAsync(Guid organizationId, Guid userId, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
         var contexto = _context.GetRequired();
         const string operacao = "identity.grant.revoke";
@@ -380,12 +395,14 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
             var eraAdministrador = IsUsableAdministrator(detalhe);
             var concessao = await _grants.FindAsync(userId, organizationId, ct) ?? throw new IdentityResourceNotFoundException("Concessão");
             await _store.RemoveOverridesAsync(userId, organizationId, ct);
             await _grants.RemoveAsync(concessao, ct);
             await EnsureAdministratorRemainsAsync(eraAdministrador, agora, ct);
+            await StoreConfirmationAsync(contexto, sensitive, userId, ct);
             return true;
         }, cancellationToken);
 
@@ -398,7 +415,7 @@ public sealed class UserAdminService
     /// Concede ou retira (Grant/Deny) uma permissão individual no escopo. Regras: só <see cref="Permission.UserPermissionManage"/>; o responsável precisa TER a permissão no escopo para concedê-la; o alvo tem de ter concessão no escopo;
     /// restrição de organização é recusada se a permissão vem do tenant (a concessão mais abrangente não é contornada).
     /// </summary>
-    public async Task SetOverrideAsync(Guid userId, Guid? organizationId, Permission permission, OverrideEffect effect, CancellationToken cancellationToken = default)
+    public async Task SetOverrideAsync(Guid userId, Guid? organizationId, Permission permission, OverrideEffect effect, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
         var contexto = _context.GetRequired();
         const string operacao = "identity.permission.override.set";
@@ -406,7 +423,9 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserPermissionManage, operacao, ct);
+            await RequireGrantReachAsync(contexto, organizationId, userId, operacao, ct);
             if (!PermissionCatalog.IsValidInScope(permission, organizationId))
             {
                 throw new IdentityValidationException("Esta permissão não pode ser personalizada neste escopo.");
@@ -447,6 +466,7 @@ public sealed class UserAdminService
             }
 
             await EnsureAdministratorRemainsAsync(eraAdministrador, agora, ct);
+            await StoreConfirmationAsync(contexto, sensitive, userId, ct);
             return true;
         }, cancellationToken);
 
@@ -454,7 +474,7 @@ public sealed class UserAdminService
     }
 
     /// <summary>Remove um ajuste individual (volta ao padrão do perfil para essa permissão).</summary>
-    public async Task RemoveOverrideAsync(Guid userId, Guid? organizationId, Permission permission, CancellationToken cancellationToken = default)
+    public async Task RemoveOverrideAsync(Guid userId, Guid? organizationId, Permission permission, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
         var contexto = _context.GetRequired();
         const string operacao = "identity.permission.override.remove";
@@ -462,7 +482,9 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserPermissionManage, operacao, ct);
+            await RequireGrantReachAsync(contexto, organizationId, userId, operacao, ct);
             var eraAdministrador = IsUsableAdministrator(detalhe);
             var existente = await _store.FindOverrideAsync(userId, organizationId, permission, ct) ?? throw new IdentityResourceNotFoundException("Ajuste");
 
@@ -475,6 +497,7 @@ public sealed class UserAdminService
 
             await _store.RemoveOverrideAsync(existente, ct);
             await EnsureAdministratorRemainsAsync(eraAdministrador, agora, ct);
+            await StoreConfirmationAsync(contexto, sensitive, userId, ct);
             return true;
         }, cancellationToken);
 
@@ -482,7 +505,7 @@ public sealed class UserAdminService
     }
 
     /// <summary>Restaura o padrão do perfil: remove TODOS os ajustes do usuário (de um escopo, ou de todos com <c>scopeSpecified</c> falso).</summary>
-    public async Task ResetOverridesAsync(Guid userId, bool scopeSpecified, Guid? organizationId, CancellationToken cancellationToken = default)
+    public async Task ResetOverridesAsync(Guid userId, bool scopeSpecified, Guid? organizationId, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
         var contexto = _context.GetRequired();
         const string operacao = "identity.permission.override.reset";
@@ -490,7 +513,13 @@ public sealed class UserAdminService
 
         await _store.RunExclusiveAsync(async ct =>
         {
+            contexto = await RefreshAuthorityAsync(contexto, ct);
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.UserPermissionManage, operacao, ct);
+            foreach (var escopo in scopeSpecified ? new[] { organizationId } : detalhe.Grants.Select(g => g.OrganizationId).Distinct().ToArray())
+            {
+                await RequireGrantReachAsync(contexto, escopo, userId, operacao, ct);
+            }
+
             var eraAdministrador = IsUsableAdministrator(detalhe);
 
             // Remover restrições devolve permissões: o responsável só restaura se TEM tudo o que voltaria.
@@ -510,11 +539,30 @@ public sealed class UserAdminService
             }
 
             await EnsureAdministratorRemainsAsync(eraAdministrador, agora, ct);
+            await StoreConfirmationAsync(contexto, sensitive, userId, ct);
             return true;
         }, cancellationToken);
 
         await _audit.WriteAsync(new AuditEntry(operacao, "user", userId.ToString(), AuditOutcome.Success), cancellationToken);
     }
+
+    /// <summary>
+    /// H06-UI-09: guarda o registro da confirmação (com o motivo) na outbox do Identity, na MESMA transação e sob a mesma trava da operação. Chamado como ÚLTIMO passo do trecho exclusivo: se qualquer regra anterior falha ou a transação é desfeita,
+    /// o registro some junto; se é confirmada, o registro existe. Sem confirmação informada (chamada interna), nada a guardar.
+    /// </summary>
+    internal Task StoreConfirmationAsync(RequestContext contexto, SensitiveAudit? sensitive, Guid userId, CancellationToken cancellationToken)
+    {
+        if (sensitive is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var entrada = new AuditEntry(sensitive.Operation, "user", userId.ToString(), AuditOutcome.Success, Reason: sensitive.Reason);
+        return _store.AddPendingAuditAsync(PendingAudit.Create(contexto.TenantId, entrada, contexto.Principal?.UserId, contexto.Origin, _clock.GetUtcNow()), cancellationToken);
+    }
+
+    /// <summary>Para os serviços irmãos do mesmo módulo que precisam do trecho exclusivo (transação e trava do tenant) em torno de uma operação própria.</summary>
+    internal Task<T> RunExclusiveAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken) => _store.RunExclusiveAsync(action, cancellationToken);
 
     // Regras de segurança (reutilizadas pela redefinição de acesso e pela revogação de sessões)
 
@@ -524,6 +572,8 @@ public sealed class UserAdminService
     /// </summary>
     internal async Task<UserDetail> RequireAdministrableAsync(RequestContext contexto, Guid userId, Permission permission, string operation, CancellationToken cancellationToken)
     {
+        // E06-03: também aqui a autoridade de quem administra é a PERSISTIDA agora (cruzada com a da requisição), para os chamadores que não passam pela trava de admissão (por exemplo, a emissão de redefinição de senha).
+        contexto = await RefreshAuthorityAsync(contexto, cancellationToken);
         var detalhe = await LoadVisibleAsync(contexto, userId, cancellationToken);
 
         var proprio = contexto.Principal?.UserId == userId;
@@ -535,6 +585,10 @@ public sealed class UserAdminService
 
         return detalhe;
     }
+
+    /// <summary>Para os serviços irmãos (vínculos de estrutura): o usuário só existe para quem o enxerga (UserRead).</summary>
+    internal Task<UserDetail> LoadVisibleForReadAsync(RequestContext contexto, Guid userId, CancellationToken cancellationToken) =>
+        LoadVisibleAsync(contexto, userId, cancellationToken);
 
     private async Task<UserDetail> LoadVisibleAsync(RequestContext contexto, Guid userId, CancellationToken cancellationToken)
     {
@@ -559,7 +613,68 @@ public sealed class UserAdminService
         return escopos.All(escopo => contexto.IsAllowed(permission, escopo));
     }
 
+
+    /// <summary>E06-03: dentro da trava, a autoridade de quem admite é relida e cruzada com a da requisição; o papel só é atribuído se AINDA couber nela, e a permissão de gerir usuários na organização ainda existir.</summary>
+    private async Task RevalidateAdmissionAuthorityAsync(RequestContext contexto, Guid organizationId, Role role, string operation, CancellationToken cancellationToken)
+    {
+        var atual = await RefreshAuthorityAsync(contexto, cancellationToken);
+        if (!atual.IsAllowed(Permission.UserManage, organizationId))
+        {
+            await _audit.WriteAsync(new AuditEntry(operation, "organization", organizationId.ToString(), AuditOutcome.Denied), cancellationToken);
+            throw new AccessDeniedException(Permission.UserManage);
+        }
+
+        await RequireRoleAssignableAsync(atual, role, organizationId, operation, null, cancellationToken);
+    }
     private static bool IsTenantScopeUser(UserDetail detalhe) => detalhe.Grants.Any(g => g.OrganizationId is null);
+
+    /// <summary>
+    /// E06-03: relê, DENTRO da trava de admissão do tenant, a autoridade PERSISTIDA de quem administra e a cruza com a que a requisição trouxe (o principal é capturado ao autenticar, ANTES de esperar a trava, e ficaria
+    /// obsoleto se outra operação o restringiu, o desativou ou lhe tirou a permissão enquanto esta esperava). Usuário ausente ou inativo: negado. A autoridade efetiva é a INTERSEÇÃO (permissões efetivas e vínculos): nunca excede
+    /// a original nem a atual. Contexto de sistema não tem autoridade a reler. Todas as operações que mudam autoridade (concessões, ajustes, vínculos, situação, admissão) rodam sob a mesma trava, então a leitura vê tudo o que foi confirmado antes.
+    /// </summary>
+    internal async Task<RequestContext> RefreshAuthorityAsync(RequestContext contexto, CancellationToken cancellationToken)
+    {
+        if (contexto.Principal is not { } principal)
+        {
+            return contexto;
+        }
+
+        var detalhe = await _store.GetDetailAsync(principal.UserId, _clock.GetUtcNow(), cancellationToken);
+        if (detalhe is null || detalhe.User.Status != UserStatus.Active)
+        {
+            await _audit.WriteAsync(new AuditEntry("identity.authority.revalidate", "user", principal.UserId.ToString(), AuditOutcome.Denied), cancellationToken);
+            throw new AccessDeniedException(Permission.UserManage);
+        }
+
+        var vinculos = _structureLinks is null
+            ? principal.StructureLinks
+            : (await _structureLinks.ListByUserAsync(principal.UserId, cancellationToken)).Select(l => new StructureLink(l.OrganizationId, l.BusinessUnitId, l.DepartmentId)).ToList();
+        return contexto.NarrowTo(EffectivePermissions.Compute(detalhe.Grants, detalhe.Overrides), vinculos);
+    }
+
+    /// <summary>
+    /// E06-03: o resultado efetivo de uma concessão ou de um ajuste de permissão numa organização é o que conta. Quem é RESTRITO por vínculos nessa organização só concede dentro da própria abrangência: o alvo precisa já ter vínculos
+    /// ali e todos eles dentro da do responsável. Sem isso, conceder um perfil (ou remover uma restrição) a quem não tem vínculo daria a organização inteira, mais do que o responsável alcança.
+    /// </summary>
+    private async Task RequireGrantReachAsync(RequestContext contexto, Guid? organizationId, Guid? targetUserId, string operation, CancellationToken cancellationToken)
+    {
+        if (organizationId is not { } organizacao || contexto.HasWholeOrganization(organizacao))
+        {
+            return;
+        }
+
+        var vinculos = targetUserId is { } alvo && _structureLinks is not null
+            ? (await _structureLinks.ListByUserAsync(alvo, cancellationToken)).Where(l => l.OrganizationId == organizacao).ToList()
+            : new List<IaBimeta.Identity.Domain.UserStructureLink>();
+        if (vinculos.Count > 0 && vinculos.All(l => contexto.IsWithinStructureLinks(organizacao, l.BusinessUnitId, l.DepartmentId)))
+        {
+            return;
+        }
+
+        await _audit.WriteAsync(new AuditEntry(operation, "user", targetUserId?.ToString(), AuditOutcome.Denied), cancellationToken);
+        throw new AccessDeniedException(Permission.UserPermissionManage);
+    }
 
     /// <summary>
     /// Um papel só é atribuído por quem tem TODAS as permissões dele no escopo, e papéis acima de Atendente exigem <see cref="Permission.UserPermissionManage"/>. Assim o supervisor com UserManage cadastra atendentes, e nunca administradores.
@@ -574,6 +689,8 @@ public sealed class UserAdminService
             await _audit.WriteAsync(new AuditEntry(operation, "user", targetUserId?.ToString(), AuditOutcome.Denied), cancellationToken);
             throw new AccessDeniedException(Permission.UserPermissionManage);
         }
+
+        await RequireGrantReachAsync(contexto, organizationId, targetUserId, operation, cancellationToken);
 
         var tudoCoberto = RolePermissions.Expand(role, organizationId).All(p => contexto.IsAllowed(p.Permission, p.OrganizationId));
         var basico = role is Role.User or Role.Attendant;

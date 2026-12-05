@@ -138,14 +138,16 @@ public class AssociationAndLimitsTests
     public void O_modo_de_associacao_e_opcional_com_o_padrao_do_contato_e_so_a_midia_vem_depois_dele()
     {
         var parametros = typeof(IngestInboundMessageCommand).GetConstructors().Single().GetParameters();
-        var ultimo = parametros[^2];
+        var ultimo = parametros[^4];
 
         Assert.Equal(nameof(IngestInboundMessageCommand.AssociationMode), ultimo.Name);
         Assert.True(ultimo.HasDefaultValue);
         Assert.Equal(AssociationMode.Contact, ultimo.DefaultValue);
 
-        // A mídia (ADR 0028) é o último parâmetro, também opcional. Tudo que vem depois dos nove obrigatórios é opcional: nenhum chamador anterior quebra.
-        Assert.Equal(nameof(IngestInboundMessageCommand.Attachment), parametros[^1].Name);
+        // A mídia (ADR 0028) vem logo depois dele, também opcional; o R6-01 acrescentou, por último, o instante de recepção e a marca de alteração em curso. Tudo que vem depois dos nove obrigatórios é opcional: nenhum chamador anterior quebra.
+        Assert.Equal(nameof(IngestInboundMessageCommand.Attachment), parametros[^3].Name);
+        Assert.Equal(nameof(IngestInboundMessageCommand.ReceivedAt), parametros[^2].Name);
+        Assert.Equal(nameof(IngestInboundMessageCommand.ReceiptSnapshot), parametros[^1].Name);
         Assert.All(parametros.Skip(9), p => Assert.True(p.HasDefaultValue, $"{p.Name} precisa ser opcional."));
     }
 }

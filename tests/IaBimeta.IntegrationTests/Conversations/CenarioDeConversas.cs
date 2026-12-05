@@ -69,6 +69,9 @@ internal sealed class CenarioDeConversas
     /// </summary>
     public CenarioDeConversas ComCanaisIndisponiveis() => new(_banco, Tenant, OrganizacaoId, Canais.Indisponiveis);
 
+    /// <summary>Um cenário sobre um tenant e uma organização que JÁ existem (por exemplo, os de um cenário Embedded): para semear conversas, filas e itens nele pelos serviços reais.</summary>
+    public static CenarioDeConversas DoTenantExistente(PostgresFixture banco, TenantInfo tenant, Guid organizacaoId) => new(banco, tenant, organizacaoId, Canais.Dubles);
+
     /// <summary>O banco de testes que este cenário usa (para os testes de mensageria alcançarem a composição de mensageria).</summary>
     internal PostgresFixture Banco => _banco;
 

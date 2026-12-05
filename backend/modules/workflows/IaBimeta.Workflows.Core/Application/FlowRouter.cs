@@ -21,10 +21,12 @@ public sealed class FlowRouter : IAutomationRouter
     private readonly WorkflowsOptions _options;
     private readonly TimeProvider _clock;
     private readonly ITenantOperationGate? _gate;
+    private readonly IStructureOperationGate? _structureGate;
 
-    public FlowRouter(IFlowRuntimeStore store, IWorkflowStore versions, IConversationQueries sessions, IFlowCipher cipher, IRequestContextAccessor context, WorkflowsOptions options, TimeProvider clock, ITenantOperationGate? operationGate = null)
+    public FlowRouter(IFlowRuntimeStore store, IWorkflowStore versions, IConversationQueries sessions, IFlowCipher cipher, IRequestContextAccessor context, WorkflowsOptions options, TimeProvider clock, ITenantOperationGate? operationGate = null, IStructureOperationGate? structureGate = null)
     {
         _gate = operationGate;
+        _structureGate = structureGate;
         _store = store;
         _versions = versions;
         _sessions = sessions;
@@ -56,26 +58,53 @@ public sealed class FlowRouter : IAutomationRouter
     /// </summary>
     private async Task<bool> IsStaleFlowAsync(Guid sessionId, bool cancel, CancellationToken cancellationToken)
     {
-        if (_gate is null)
+        DateTimeOffset? corte = null;
+        var motivo = "tenant-suspended";
+        if (_gate is not null)
         {
-            return false;
+            var estado = await _gate.GetAsync(_context.GetRequired().TenantId, cancellationToken);
+            if (!estado.IsOperational)
+            {
+                return false;
+            }
+
+            corte = estado.OperationalSince;
         }
 
-        var estado = await _gate.GetAsync(_context.GetRequired().TenantId, cancellationToken);
-        if (!estado.IsOperational || estado.OperationalSince is not { } corte)
+        // E06-04: o corte de reativação da ESTRUTURA da sessão (organização, unidade, setor) vale como o da empresa; vale o mais recente dos dois.
+        if (_structureGate is not null)
+        {
+            var sessao = await _sessions.GetSessionAsync(sessionId, cancellationToken);
+            if (sessao is not null)
+            {
+                var estrutura = await _structureGate.GetAsync(_context.GetRequired().TenantId, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId, cancellationToken);
+                if (!estrutura.IsOperational)
+                {
+                    return false;
+                }
+
+                if (estrutura.OperationalSince is { } estruturaCorte && (corte is null || estruturaCorte > corte))
+                {
+                    corte = estruturaCorte;
+                    motivo = "structure-reactivated-stale";
+                }
+            }
+        }
+
+        if (corte is not { } limite)
         {
             return false;
         }
 
         var instancia = await _store.FindActiveBySessionAsync(sessionId, cancellationToken);
-        if (instancia is null || instancia.CreatedAt >= corte)
+        if (instancia is null || instancia.CreatedAt >= limite)
         {
             return false;
         }
 
         if (cancel)
         {
-            instancia.RequestCancel("tenant-suspended", _clock.GetUtcNow());
+            instancia.RequestCancel(motivo, _clock.GetUtcNow());
             await _store.SaveAsync(cancellationToken);
         }
 
@@ -126,6 +155,16 @@ public sealed class FlowRouter : IAutomationRouter
         if (sessao is null || sessao.Status != IaBimeta.Conversations.Contracts.SessionStatus.Open || sessao.HandlingMode != IaBimeta.Conversations.Contracts.HandlingMode.AiAutonomous)
         {
             return AutomationOwner.Agent;
+        }
+
+        // Etapa 06 (decisão 08): estrutura da sessão (organização, unidade ou setor) inativa ou bloqueada: nenhum fluxo novo começa; a sessão fica com o agente (que também respeita o bloqueio). A mensagem está preservada.
+        if (_structureGate is not null)
+        {
+            var estrutura = await _structureGate.GetAsync(_context.GetRequired().TenantId, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId, cancellationToken);
+            if (!estrutura.IsOperational || (eventOccurredAt is { } ocorrido && estrutura.OperationalSince is { } reativada && ocorrido < reativada))
+            {
+                return AutomationOwner.Agent;
+            }
         }
 
         var ativacao = (await _store.ListEnabledActivationsAsync(cancellationToken))

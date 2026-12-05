@@ -24,7 +24,9 @@ public interface IChannelWebhookStore
 /// <summary>Um evento de entrada a gravar no Inbox durável (ver <see cref="IInboundEventWriter"/>).</summary>
 /// <param name="EventId">A chave de deduplicação: determinística (conta e identificador do provedor), então o mesmo evento repetido é o mesmo registro.</param>
 /// <param name="OrderingKey">A lane: eventos da mesma chave são entregues em ordem de gravação.</param>
-public sealed record InboundEventRecord(Guid EventId, string EventType, string OrderingKey, object Payload, DateTimeOffset OccurredAt);
+/// <param name="ReceiptSnapshot">R8-01: o snapshot transacional tomado pelo Receiver ao receber a mensagem (só nos eventos de mensagem do cliente); vai no payload como evidência da ordem da recepção.</param>
+public sealed record InboundEventRecord(Guid EventId, string EventType, string OrderingKey, object Payload, DateTimeOffset OccurredAt, string? ReceiptSnapshot = null);
+
 
 /// <summary>
 /// O Inbox durável do Receiver (ADR 0011, seção C; BOUNDARIES.md §12.3): grava os eventos do lote numa transação, com <c>INSERT ... ON CONFLICT DO NOTHING</c> (REC-4), no <c>outbox_message</c> do próprio módulo, que o relay
@@ -34,6 +36,12 @@ public interface IInboundEventWriter
 {
     /// <summary>Quantos eventos eram novos (os repetidos não contam e não são gravados de novo).</summary>
     Task<int> WriteAsync(IReadOnlyList<InboundEventRecord> events, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// R8-01: o snapshot transacional do banco NESTE instante (<c>pg_current_snapshot()</c>), a evidência durável da ordem da recepção. Tomado o mais cedo possível (logo depois da autenticação), numa consulta curta, sem travas: um snapshot mais
+    /// antigo só torna o julgamento mais conservador. Nulo se o banco não o fornece.
+    /// </summary>
+    Task<string?> CaptureReceiptAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>O armazenamento do despacho das mensagens de saída (as entidades voltam RASTREADAS; <see cref="SaveAsync"/> grava).</summary>

@@ -3,8 +3,7 @@ using IaBimeta.SharedKernel;
 namespace IaBimeta.Tenancy.Domain;
 
 /// <summary>
-/// Unidade (matriz ou filial) de uma organização. A chave é <c>(tenant_id, id)</c> (TEN-2 e TEN-3) e a referência à
-/// organização também carrega o tenant, então o banco recusa uma unidade ligada à organização de outro tenant.
+/// Unidade de uma organização (matriz, filial, loja...). Opcional na hierarquia: uma empresa pequena não precisa de unidades. Fuso horário próprio opcional (herda o da organização). Sem exclusão física.
 /// </summary>
 public sealed class BusinessUnit : ITenantOwned
 {
@@ -19,6 +18,8 @@ public sealed class BusinessUnit : ITenantOwned
         Name = name;
         Kind = kind;
         CreatedAt = createdAt;
+        IsActive = true;
+        StatusChangedAt = createdAt;
     }
 
     public Guid Id { get; }
@@ -27,9 +28,26 @@ public sealed class BusinessUnit : ITenantOwned
 
     public Guid OrganizationId { get; }
 
-    public string Name { get; }
+    public string Name { get; private set; }
 
-    public BusinessUnitKind Kind { get; }
+    public BusinessUnitKind Kind { get; private set; }
+
+    public string? TaxId { get; private set; }
+
+    public string? Address { get; private set; }
+
+    public string? Phone { get; private set; }
+
+    public string? Email { get; private set; }
+
+    /// <summary>Fuso próprio; nulo = herda o da organização.</summary>
+    public string? TimeZone { get; private set; }
+
+    public bool IsActive { get; private set; }
+
+    public DateTimeOffset StatusChangedAt { get; private set; }
+
+    public DateTimeOffset? ReactivatedAt { get; private set; }
 
     public DateTimeOffset CreatedAt { get; }
 
@@ -50,9 +68,43 @@ public sealed class BusinessUnit : ITenantOwned
 
         if (!Enum.IsDefined(kind))
         {
-            throw new TenancyValidationException("O tipo da unidade deve ser matriz ou filial.");
+            throw new TenancyValidationException("O tipo da unidade informado não existe.");
         }
 
         return new BusinessUnit(Guid.CreateVersion7(), tenantId, organizationId, nomeValido, kind, now);
+    }
+
+    /// <summary>Atualiza os dados cadastrais. <paramref name="organizationCountry"/> é o país da organização (define a validação do CNPJ).</summary>
+    public void UpdateDetails(string name, BusinessUnitKind kind, string? taxId, string organizationCountry, string? address, string? phone, string? email, string? timeZone)
+    {
+        if (!Enum.IsDefined(kind))
+        {
+            throw new TenancyValidationException("O tipo da unidade informado não existe.");
+        }
+
+        Name = StructureRules.RequireName(name, "da unidade");
+        Kind = kind;
+        TaxId = StructureRules.NormalizeTaxId(taxId, organizationCountry);
+        Address = StructureRules.OptionalText(address, StructureRules.AddressMaxLength, "O endereço");
+        Phone = StructureRules.OptionalText(phone, StructureRules.PhoneMaxLength, "O telefone");
+        Email = StructureRules.OptionalEmail(email);
+        TimeZone = StructureRules.OptionalTimeZone(timeZone);
+    }
+
+    public bool SetActive(bool active, DateTimeOffset now)
+    {
+        if (IsActive == active)
+        {
+            return false;
+        }
+
+        IsActive = active;
+        StatusChangedAt = now;
+        if (active)
+        {
+            ReactivatedAt = now;
+        }
+
+        return true;
     }
 }

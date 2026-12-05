@@ -10,7 +10,7 @@ public interface IOutboundDispatchReader
     Task<OutboundDispatchView?> FindAsync(Guid messageId, CancellationToken cancellationToken);
 
     /// <summary>As mensagens de saída ainda sem desfecho (pedidas, enfileiradas ou em envio) criadas antes do instante, as mais antigas primeiro, só das organizações dadas (nulo = todas do tenant).</summary>
-    Task<IReadOnlyList<UndeliveredOutboundView>> ListUndeliveredAsync(IReadOnlyCollection<Guid>? organizationIds, DateTimeOffset createdBefore, int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<UndeliveredOutboundView>> ListUndeliveredAsync(IReadOnlyCollection<Guid>? organizationIds, StructureScope? scope, DateTimeOffset createdBefore, int take, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -58,6 +58,6 @@ public sealed class OutboundDeliveryQueryService : IOutboundDeliveryQueries
             throw new AccessDeniedException(Permission.ConversationRead);
         }
 
-        return await _reader.ListUndeliveredAsync(visiveis, createdBefore, Math.Clamp(take, 1, MaxTake), cancellationToken);
+        return await _reader.ListUndeliveredAsync(visiveis, StructureScope.Of(contexto), createdBefore, Math.Clamp(take, 1, MaxTake), cancellationToken);
     }
 }

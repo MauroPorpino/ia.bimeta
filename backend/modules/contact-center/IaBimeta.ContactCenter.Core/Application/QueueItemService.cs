@@ -29,6 +29,9 @@ public sealed class QueueItemService
 
     private const string ItemResource = "queue-item";
 
+    private const string StructureRefusalMessage =
+        "A prioridade não foi alterada: o contexto estrutural do atendimento (organização, unidade, setor ou abrangência) está inativo ou indisponível. A prioridade e o histórico foram preservados; repita a ação depois da reativação.";
+
     private readonly IQueueItemRepository _items;
     private readonly IQueueRepository _queues;
     private readonly IConversationGateway _conversations;
@@ -41,6 +44,7 @@ public sealed class QueueItemService
     private readonly IAttachmentGateway _attachments;
     private readonly IContactLinkQueries _customers;
     private readonly IUserDirectory _users;
+    private readonly IStructureOperationGate? _structureGate;
 
     public QueueItemService(
         IQueueItemRepository items,
@@ -54,8 +58,10 @@ public sealed class QueueItemService
         IChannelReplyPolicy channelReply,
         IAttachmentGateway attachments,
         IContactLinkQueries customers,
-        IUserDirectory users)
+        IUserDirectory users,
+        IStructureOperationGate? structureGate = null)
     {
+        _structureGate = structureGate;
         _customers = customers;
         _users = users;
         _items = items;
@@ -101,7 +107,7 @@ public sealed class QueueItemService
 
         // A sessão é lida pelo contexto de sistema do host; quem não a enxerga na organização dela recebe "inexistente".
         var sessao = await _conversations.GetSessionAsync(sessionId, cancellationToken);
-        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             throw new ContactCenterResourceNotFoundException("Conversa");
         }
@@ -190,13 +196,13 @@ public sealed class QueueItemService
         var contexto = _context.GetRequired();
 
         var sessao = await _conversations.GetSessionAsync(sessionId, cancellationToken);
-        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             throw new ContactCenterResourceNotFoundException("Conversa");
         }
 
         // A mesma permissão do pedido de verdade, sem a trilha: quem não pode pedir também não pode perguntar.
-        if (!contexto.IsAllowed(Permission.ConversationManage, sessao.OrganizationId))
+        if (!contexto.IsAllowed(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             throw new AccessDeniedException(Permission.ConversationManage);
         }
@@ -282,6 +288,7 @@ public sealed class QueueItemService
         ContactCenterRule.QueueDoesNotCoverSession => "A fila não atende a unidade ou o setor desta conversa.",
         ContactCenterRule.QueuePaused => "A fila está pausada e não recebe atendimentos novos.",
         ContactCenterRule.QueueClosed => "A fila está fora do horário de atendimento.",
+        ContactCenterRule.TargetUnitNotAllowed => "O destino está em uma estrutura inativa ou bloqueada e não recebe atendimentos.",
         _ => "Nenhuma regra de roteamento serve esta conversa.",
     };
 
@@ -470,7 +477,10 @@ public sealed class QueueItemService
 
         if (historico is null)
         {
-            return await RecordNoChangeAsync(aberto.Item, requestId, OperationKind.SetPriority, null, esperado, contexto, cancellationToken);
+            // DE-E06-022: pedir o mesmo valor também é uma operação MANUAL ordinária (não é o reconhecimento de um pedido já aplicado, que veio acima): com o contexto inativo é recusada, sem nem gravar o recibo. Nada muda (prioridade e histórico), então basta a leitura do gate.
+            // R5-05: o recibo de "sem alteração" é um sucesso gravado: entra SOB a mesma coordenação das demais alterações (trava estrutural e de localização, leitura da localização efetiva e do gate na mesma transação). Recusa: nada é gravado.
+            return await RecordNoChangeAsync(
+                aberto.Item, requestId, OperationKind.SetPriority, null, esperado, contexto, cancellationToken, structureGuard: ct => StructureAllowsAsync(aberto.Item, ct));
         }
 
         _items.AddHistory(historico);
@@ -484,7 +494,11 @@ public sealed class QueueItemService
         _audit.Defer(new AuditEntry("contact-center.item.priority", ItemResource, itemId2.ToString(), AuditOutcome.Success));
         try
         {
-            await _items.SaveChangesAsync(cancellationToken);
+            // DE-E06-022: a estrutura do atendimento é conferida SOB a trava estrutural compartilhada, na transação do efeito; se não opera, nada é gravado (nem item, histórico, recibo ou auditoria de sucesso).
+            if (!await _items.SaveUnderStructureAsync(aberto.Item.SessionId, ct => StructureAllowsAsync(aberto.Item, ct), cancellationToken))
+            {
+                throw new StructureNotOperationalException(StructureRefusalMessage);
+            }
         }
         catch (ContactCenterConflictException)
         {
@@ -967,6 +981,38 @@ public sealed class QueueItemService
     }
 
     /// <summary>
+    /// DE-E06-022: o contexto estrutural do atendimento opera? A posição é a da SESSÃO no Conversations (a autoridade; a projeção do item pode estar defasada) e, só se a sessão não é encontrada, a do item. Sem gate registrado (módulo
+    /// isolado em teste), opera. Chamado sob a trava estrutural compartilhada (<see cref="IQueueItemRepository.SaveUnderStructureAsync"/>).
+    /// </summary>
+    private async Task<bool> StructureAllowsAsync(QueueItem item, CancellationToken cancellationToken)
+    {
+        if (_structureGate is null)
+        {
+            return true;
+        }
+
+        // R5-01: chamado SOB a trava de localização da sessão. A localização é a efetiva AGORA: se a sessão deixou de ser a deste item (transferida para outra unidade ou setor, outro período), a operação é um conflito (não usa a
+        // autorização dada sobre a localização antiga) e nada é gravado. Só depois disso o gate da localização válida decide.
+        var sessao = await ReadEffectiveHandlingAsync(item, cancellationToken);
+
+        // FALHA FECHADA: a sessão que o usuário não consegue ler (ou que não existe) NÃO é substituída pela localização da projeção do item, que pode estar defasada: uma transferência confirmada para um destino que o usuário não lê não pode ser
+        // contornada por isso. Sem a localização efetiva, a operação não é efetivada (conflito: releia e tente de novo).
+        if (sessao is null)
+        {
+            throw new QueueItemConflictException(
+                QueueItemConflict.ConcurrentChange, "O atendimento desta conversa mudou (outro período, outro modo ou outra unidade). Releia e tente de novo.");
+        }
+
+        var estado = await _structureGate.GetAsync(
+            _context.GetRequired().TenantId,
+            sessao.OrganizationId,
+            sessao.BusinessUnitId,
+            sessao.DepartmentId,
+            cancellationToken);
+        return estado.IsOperational;
+    }
+
+    /// <summary>
     /// O atendimento da conversa como o Conversations o vê AGORA. É a autoridade sobre o responsável atual (BOUNDARIES.md §6), e as operações
     /// que mudam o atendimento autorizam sobre ele, não só sobre o que a projeção local do item ainda mostra. Uma sessão em atendimento humano
     /// que já não é a deste item (outro período, fora do atendimento humano, outra unidade ou setor: ver <see cref="IsSamePeriod"/>) fecha a
@@ -1081,7 +1127,7 @@ public sealed class QueueItemService
         }
 
         var acesso = await ResolveReadAccessAsync(contexto, item, cancellationToken);
-        return acesso.CanSee(item) ? QueueItemView.From(item) : null;
+        return acesso.CanSee(item) ? QueueItemView.From(item) with { CanClaim = acesso.IsMember } : null;
     }
 
     private async Task<IReadOnlyList<QueueItemView>> ListGrantedCustomerItemsAsync(
@@ -1238,7 +1284,7 @@ public sealed class QueueItemService
         }
 
         var itens = await _items.ListItemsAsync(
-            new QueueItemScope(organizacoes, participacoes, usuario),
+            new QueueItemScope(organizacoes, participacoes, usuario, StructureScope.Of(contexto)),
             new QueueItemFilter(queueId, status, assignedToMe, take),
             cancellationToken);
         return itens.Select(QueueItemView.From).ToList();
@@ -1603,12 +1649,19 @@ public sealed class QueueItemService
     private async Task<QueueAccess> ResolveAccessAsync(RequestContext contexto, ServiceQueue fila, CancellationToken cancellationToken)
     {
         QueueMemberRole? papel = null;
+        var restricoes = true; // H06-FUN-01: fechado por padrão; só a verificação positiva da ausência de participações abre a supervisão por organização
         if (contexto.Principal?.UserId is { } usuario)
         {
             papel = (await _queues.FindMembershipReadOnlyAsync(fila.Id, usuario, cancellationToken))?.Role;
+
+            // Só consulta as participações de quem pode supervisionar pela organização (QueueSupervise + QueueRead nela): os demais não pagam a consulta.
+            if (contexto.IsAllowed(Permission.QueueSupervise, fila.OrganizationId) && contexto.IsAllowed(Permission.QueueRead, fila.OrganizationId))
+            {
+                restricoes = (await _queues.ListQueuesOfMemberAsync(usuario, cancellationToken)).Any(f => f.OrganizationId == fila.OrganizationId);
+            }
         }
 
-        return new QueueAccess(contexto, fila, papel);
+        return new QueueAccess(contexto, fila, papel, HasQueueRestrictions: restricoes);
     }
 
     // O identificador do pedido: o recibo da operação (idempotência presa ao tenant, à operação, ao item ou à fila, e ao autor)
@@ -1724,7 +1777,8 @@ public sealed class QueueItemService
     /// mesma resposta, em vez de refazer o que já foi respondido (e desfazer o que veio depois).
     /// </summary>
     private async Task<QueueItemOperationResult> RecordNoChangeAsync(
-        QueueItem item, Guid requestId, OperationKind kind, Guid? targetUserId, Expect esperado, RequestContext contexto, CancellationToken cancellationToken)
+        QueueItem item, Guid requestId, OperationKind kind, Guid? targetUserId, Expect esperado, RequestContext contexto, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<bool>>? structureGuard = null)
     {
         var visao = QueueItemView.From(item);
         _items.AddOperation(QueueOperation.Immediate(
@@ -1732,7 +1786,14 @@ public sealed class QueueItemService
             OperationState.NoChange, OperationReceipts.Serialize(visao), _clock.GetUtcNow()));
         try
         {
-            await _items.SaveChangesAsync(cancellationToken);
+            if (structureGuard is null)
+            {
+                await _items.SaveChangesAsync(cancellationToken);
+            }
+            else if (!await _items.SaveUnderStructureAsync(item.SessionId, structureGuard, cancellationToken))
+            {
+                throw new StructureNotOperationalException(StructureRefusalMessage);
+            }
         }
         catch (OperationIdInUseException)
         {

@@ -89,6 +89,9 @@ public sealed class ChannelWebhookService
             return new WebhookReceiveResult(WebhookReceiveOutcome.InvalidSignature);
         }
 
+        // R8-01: a EVIDÊNCIA da ordem da recepção, tomada o mais cedo possível (logo depois da autenticação, antes de interpretar o conteúdo e de resolver o canal): o snapshot transacional do banco. O Receiver não decide nada com ele.
+        var recebidoEm = await _writer.CaptureReceiptAsync(cancellationToken);
+
         // 3. Normalização (só agora o conteúdo é interpretado).
         var webhook = adaptador.Parse(body.Span);
         if (webhook is null)
@@ -117,7 +120,8 @@ public sealed class ChannelWebhookService
                 $"{instancia:N}:{mensagem.ContactExternalRef}",
                 new ProviderMessageReceivedV1(
                     instancia, mensagem.ProviderMessageId, mensagem.ContactExternalRef, mensagem.ContactDisplayName, mensagem.ProviderTimestamp, mensagem.Kind, mensagem.Text, mensagem.ChannelData),
-                agora));
+                agora,
+                recebidoEm));
         }
 
         foreach (var status in webhook.Statuses)

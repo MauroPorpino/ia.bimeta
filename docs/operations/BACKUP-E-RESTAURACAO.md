@@ -216,3 +216,20 @@ Cada versão é uma **cópia completa** dos anexos (sem incremental ainda): o es
 - O destino externo é uma **pasta**: destinos de nuvem entram como pasta sincronizada ou compartilhamento mapeado (a credencial fica no sistema operacional). Um cliente próprio de S3/SFTP exigiria guardar credencial: não foi feito.
 - O backup cifrado protege contra roubo do arquivo; contra perda da máquina só protege se a cópia externa existir **e a frase estiver guardada fora dela**.
 - O Agendador de Tarefas só roda com a sessão do usuário aberta (por não guardar senha). Para rodar sem sessão, é preciso registrar a tarefa com conta de serviço: decisão de infraestrutura.
+
+## Restauração em outro cluster PostgreSQL: automação suspensa (ADR 0044 §21; aprovado em 02/12/2026)
+
+**Por que existe.** Desde a Etapa 06 (ADR 0044 §20) o Inbox guarda, no payload de cada mensagem de cliente, o snapshot transacional do banco (`ReceiptSnapshot`), e o Tenancy guarda o identificador da transação de cada restauração (`reactivated_txid`, `served_since_txid`). Identificadores de transação **pertencem a um cluster**. Um dump restaurado em **outro** cluster (ou em um cluster reinicializado) leva esses valores para um banco onde eles não significam mais nada.
+
+**Requisito operacional obrigatório (restauração em outro cluster, ou com troca do cluster):**
+
+1. **Manter o processamento automático suspenso** depois da restauração (Api sem receber webhook de cliente e Worker parado, ou com o canal pausado) até a reconciliação abaixo. Isto vale também para "restaurar e trocar a conexão".
+2. **Identificar as mensagens pendentes** que carregam evidência do cluster anterior: eventos do Inbox de mensagens de cliente do `Channels` em estado pendente ou em processamento (1 ou 2), cujo payload tem `ReceiptSnapshot`.
+3. **Não considerar válidos automaticamente** os identificadores de transação e os snapshots restaurados. A validação de confiabilidade do gate (formato, `xmin` ≤ `xmax`, `xmax` do snapshot ≤ `xmax` atual, transação < `xmax` atual) é uma defesa parcial e **não** prova que o valor pertence ao cluster atual (um cluster novo, com contador de transações maior, aceitaria valores do anterior).
+4. **Preservar integralmente** mensagens, históricos e dados: nada é apagado, reescrito ou renumerado (nem eventos, nem payloads, nem colunas de transação).
+5. **Exigir a reconciliação segura** das evidências pendentes **antes** de retomar a automação: para cada mensagem pendente com evidência do cluster anterior, decidir por ação humana autorizada se ela é respondida pela IA, pelo atendente ou descartada, **sem** usar o snapshot restaurado como prova.
+6. Se **não houver procedimento tecnicamente seguro disponível**, **manter a automação suspensa** e solicitar avaliação técnica. Não existe, nesta versão, comando que faça essa reconciliação (anotado no backlog como automatização futura).
+
+**O que continua seguro sem esse passo:** restauração **no mesmo cluster** (por exemplo, `Restaurar-Backup.ps1` em banco novo do mesmo servidor, com troca da conexão) preserva o significado dos identificadores. O ensaio de restauração em instância descartável **não** autoriza retomar a automação num ambiente com mensagens pendentes.
+
+**Não é feito por esta versão:** zerar colunas, reescrever eventos ou inventar carimbos (ver ADR 0044 §20.6 e §21.3).

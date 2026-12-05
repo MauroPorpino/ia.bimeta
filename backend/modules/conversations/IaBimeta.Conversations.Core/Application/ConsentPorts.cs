@@ -5,7 +5,7 @@ using IaBimeta.SharedKernel;
 namespace IaBimeta.Conversations.Application;
 
 /// <summary>A sessão de atendimento como o consentimento a enxerga: a organização, o contato e a referência do contato (o telefone, quando a referência é um).</summary>
-public sealed record ConsentSessionInfo(Guid OrganizationId, Guid ContactId, string ContactRef);
+public sealed record ConsentSessionInfo(Guid OrganizationId, Guid ContactId, string ContactRef, Guid? BusinessUnitId = null, Guid? DepartmentId = null);
 
 /// <summary>
 /// Persistência do consentimento e das ocorrências de possível saída (ADR 0041, seções 4 e 5; E2.4). Opera sempre dentro do tenant do contexto. Toda alteração acontece numa unidade de trabalho (uma transação) que grava o

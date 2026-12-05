@@ -126,6 +126,12 @@ public enum ContactCenterRule
 
     /// <summary>O modelo de mensagem não existe para este número ou não está aprovado (a Meta o pausou, desativou ou ele não foi aprovado).</summary>
     ReplyTemplateUnavailable = 13,
+
+    /// <summary>
+    /// R5-08: o contexto estrutural da conversa (organização, unidade, setor ou abrangência) está inativo ou indisponível, ou a operação nasceu antes do último corte dele. Recusa ESTRUTURAL (a apresentação a traduz em 409 com
+    /// <c>code = StructureNotOperational</c>), distinta de "o destino não existe" (<see cref="TargetUnitNotAllowed"/>). Nada foi gravado.
+    /// </summary>
+    StructureNotOperational = 14,
 }
 
 /// <summary>Os parâmetros do modelo de mensagem não passam na validação (faltando, a mais, vazios, longos demais ou com caractere que a Meta recusa). A lista tem todos os problemas, para o formulário mostrá-los de uma vez.</summary>

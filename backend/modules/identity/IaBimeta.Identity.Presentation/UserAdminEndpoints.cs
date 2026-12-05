@@ -42,9 +42,11 @@ public static class UserAdminEndpoints
         usuarios.MapPut("/{userId:guid}", async (Guid userId, UpdateUserRequest requisicao, UserAdminService servico, CancellationToken ct) =>
             Results.Ok(await servico.UpdateProfileAsync(userId, requisicao.Email, requisicao.DisplayName, ct)));
 
-        usuarios.MapPost("/{userId:guid}/deactivate", async (Guid userId, UserAdminService servico, CancellationToken ct) =>
+        // H06-UI-09: desativar um usuário exige confirmação e motivo (validados aqui, antes de qualquer efeito).
+        usuarios.MapPost("/{userId:guid}/deactivate", async (Guid userId, SensitiveRequest? pedido, UserAdminService servico, CancellationToken ct) =>
         {
-            await servico.DeactivateAsync(userId, ct);
+            var motivo = SensitiveOperation.Require(pedido?.Confirmed ?? false, pedido?.Reason, SensitiveKind.Deactivate, reasonRequired: true);
+            await servico.DeactivateAsync(userId, ct, new SensitiveAudit("identity.user.deactivate.confirmed", motivo));
             return Results.NoContent();
         });
 
@@ -82,6 +84,7 @@ public static class UserAdminEndpoints
         });
 
         // Permissões individuais (diferenças sobre o perfil).
+        // H06-UI-09: conceder ou retirar permissões exige confirmação e motivo.
         usuarios.MapPut("/{userId:guid}/permissions", async (Guid userId, SetPermissionOverrideRequest requisicao, UserAdminService servico, CancellationToken ct) =>
         {
             if (!Enum.TryParse<Permission>(requisicao.Permission, ignoreCase: true, out var permissao) || !Enum.IsDefined(permissao)
@@ -90,24 +93,44 @@ public static class UserAdminEndpoints
                 return Results.Problem(title: "Dados inválidos", detail: "Informe uma permissão e um efeito (Grant ou Deny) válidos.", statusCode: StatusCodes.Status400BadRequest);
             }
 
-            await servico.SetOverrideAsync(userId, requisicao.OrganizationId, permissao, efeito, ct);
+            var motivo = SensitiveOperation.Require(requisicao.Confirmed, requisicao.Reason, SensitiveKind.Permission, reasonRequired: true);
+            await servico.SetOverrideAsync(userId, requisicao.OrganizationId, permissao, efeito, ct, new SensitiveAudit("identity.user.permission.set.confirmed", motivo));
             return Results.NoContent();
         });
 
-        usuarios.MapDelete("/{userId:guid}/permissions", async (Guid userId, string? permission, Guid? organizationId, UserAdminService servico, CancellationToken ct) =>
+        usuarios.MapDelete("/{userId:guid}/permissions", async (Guid userId, string? permission, Guid? organizationId, bool? confirmed, string? reason, UserAdminService servico, CancellationToken ct) =>
         {
             if (!Enum.TryParse<Permission>(permission, ignoreCase: true, out var permissao) || !Enum.IsDefined(permissao))
             {
                 return Results.Problem(title: "Dados inválidos", detail: "Informe uma permissão válida.", statusCode: StatusCodes.Status400BadRequest);
             }
 
-            await servico.RemoveOverrideAsync(userId, organizationId, permissao, ct);
+            var motivo = SensitiveOperation.Require(confirmed ?? false, reason, SensitiveKind.Permission, reasonRequired: true);
+            await servico.RemoveOverrideAsync(userId, organizationId, permissao, ct, new SensitiveAudit("identity.user.permission.remove.confirmed", motivo));
             return Results.NoContent();
         });
 
         usuarios.MapPost("/{userId:guid}/permissions/reset", async (Guid userId, ResetPermissionOverridesRequest requisicao, UserAdminService servico, CancellationToken ct) =>
         {
-            await servico.ResetOverridesAsync(userId, !requisicao.AllScopes, requisicao.OrganizationId, ct);
+            var motivo = SensitiveOperation.Require(requisicao.Confirmed, requisicao.Reason, SensitiveKind.Permission, reasonRequired: true);
+            await servico.ResetOverridesAsync(userId, !requisicao.AllScopes, requisicao.OrganizationId, ct, new SensitiveAudit("identity.user.permission.reset.confirmed", motivo));
+            return Results.NoContent();
+        });
+
+        // Vínculos do usuário com unidades e setores (Etapa 06): restringem o acesso operacional, nunca concedem permissão; uma licença por usuário.
+        usuarios.MapGet("/{userId:guid}/structure-links", async (Guid userId, UserStructureLinkService servico, CancellationToken ct) =>
+            Results.Ok(await servico.ListAsync(userId, ct)));
+
+        usuarios.MapPost("/{userId:guid}/structure-links", async (Guid userId, AddStructureLinkRequest requisicao, UserStructureLinkService servico, CancellationToken ct) =>
+        {
+            var criado = await servico.AddAsync(userId, requisicao.OrganizationId, requisicao.BusinessUnitId, requisicao.DepartmentId, ct);
+            return Results.Ok(criado);
+        });
+
+        // H06-UI-09: a remoção exige confirmação; o MOTIVO só é obrigatório quando a remoção amplia o acesso (último vínculo da organização), decidido pelo serviço sob a trava, não pelo que a interface classificou.
+        usuarios.MapDelete("/{userId:guid}/structure-links/{linkId:guid}", async (Guid userId, Guid linkId, bool? confirmed, string? reason, UserStructureLinkService servico, CancellationToken ct) =>
+        {
+            await servico.RemoveAsync(userId, linkId, ct, new SensitiveInput(confirmed ?? false, reason));
             return Results.NoContent();
         });
 

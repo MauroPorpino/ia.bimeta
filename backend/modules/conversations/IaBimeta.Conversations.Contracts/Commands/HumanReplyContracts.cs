@@ -100,6 +100,12 @@ public enum RegisterHumanReplyOutcome
     ContentRejected = 9,
 
     AuthorNotFound = 10,
+
+    /// <summary>
+    /// DE-E06-020 (Etapa 06): o contexto operacional do atendimento (organização, unidade ou setor) está inativo ou não atende mais o contexto. Nada foi gravado (nem mensagem oficial, nem solicitação de envio); o histórico
+    /// anterior e as mensagens do cliente permanecem. A verificação ocorre sob a trava estrutural compartilhada do tenant, na mesma transação da gravação.
+    /// </summary>
+    StructureNotOperational = 11,
 }
 
 /// <summary>Se a cerca do executor que reconheceu um efeito já aplicado ainda é a vigente. Informativo: nunca concede autoridade para escrever.</summary>

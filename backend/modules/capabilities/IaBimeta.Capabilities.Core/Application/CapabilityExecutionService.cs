@@ -25,6 +25,7 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
     private readonly IConnectorRegistry _connectors;
     private readonly CapabilitiesOptions _options;
     private readonly TimeProvider _clock;
+    private readonly IStructureOperationGate? _structureGate;
 
     internal CapabilityExecutionService(
         CapabilitiesAuthorizer auth,
@@ -34,8 +35,10 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
         ISecretProtector protector,
         IConnectorRegistry connectors,
         CapabilitiesOptions options,
-        TimeProvider clock)
+        TimeProvider clock,
+        IStructureOperationGate? structureGate = null)
     {
+        _structureGate = structureGate;
         _auth = auth;
         _definitions = definitions;
         _connections = connections;
@@ -141,7 +144,7 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
             return await RejectAsync(definicao, "validation-failed", cancellationToken);
         }
 
-        return await RunInvocationAsync(definicao, invocation.Parameters, invocation.Caller, invocation.IdempotencyKey, invocation.ServiceSessionId, isTest: false, cancellationToken, invocation.CorrelationId, invocation.ScopeOrganizationId);
+        return await RunInvocationAsync(definicao, invocation.Parameters, invocation.Caller, invocation.IdempotencyKey, invocation.ServiceSessionId, isTest: false, cancellationToken, invocation.CorrelationId, invocation.ScopeOrganizationId, invocation.ScopeBusinessUnitId, invocation.ScopeDepartmentId);
     }
 
     /// <summary>Executa, como TESTE, uma operação de LEITURA (rascunho, publicada ou aposentada). Exige <c>IntegrationTest</c>; escrita nunca é executada em teste. O teste fica no histórico, marcado como teste.</summary>
@@ -183,7 +186,9 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
         bool isTest,
         CancellationToken cancellationToken,
         string? correlationId = null,
-        Guid? scope = null)
+        Guid? scope = null,
+        Guid? scopeBusinessUnit = null,
+        Guid? scopeDepartment = null)
     {
         var contexto = _auth.Context;
         var conexao = await _connections.FindAsync(definicao.ConnectionId, cancellationToken);
@@ -233,6 +238,25 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
             }
         }
 
+        // Etapa 06 (decisão 08): a organização de destino (o escopo do agente ou do fluxo; ou a da conexão) inativa bloqueia a consulta externa: nenhuma chamada ao sistema externo no contexto bloqueado. Falha fechada.
+        if (_structureGate is not null && (scope ?? conexao.OrganizationId) is { } organizacaoAlvo)
+        {
+            StructureOperationState estruturaAlvo;
+            try
+            {
+                estruturaAlvo = await _structureGate.GetAsync(contexto.TenantId, organizacaoAlvo, scope is null ? null : scopeBusinessUnit, scope is null ? null : scopeDepartment, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                estruturaAlvo = StructureOperationState.Blocked("unavailable");
+            }
+
+            if (!estruturaAlvo.IsOperational)
+            {
+                return await RejectAsync(definicao, "structure-inactive", cancellationToken);
+            }
+        }
+
         if (HasUnsupportedSource(definicao))
         {
             return await RejectAsync(definicao, "unsupported", cancellationToken);
@@ -276,7 +300,10 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
             // Os parâmetros ficam cifrados, SÓ até a confirmação: sem chave configurada, nada é aceito (falha fechada).
             try
             {
-                var protegido = _protector.Protect(JsonSerializer.Serialize(validacao.Values, Json), new SecretBinding("pending-params", contexto.TenantId, execucao.Id, string.Empty));
+                // E06-04: o contexto estrutural (organização, unidade e setor) da operação pendente fica no MESMO conteúdo cifrado e vinculado à execução (confiável: nunca vem de quem confirma). Sem ele a confirmação não teria como
+                // admitir a chamada no contexto original. O formato v2 é identificável; uma pendência antiga (só os parâmetros) continua legível e é admitida pela organização da conexão.
+                var contextoEstrutural = new PendingPayload(2, validacao.Values, scope ?? conexao.OrganizationId, scope is null ? null : scopeBusinessUnit, scope is null ? null : scopeDepartment);
+                var protegido = _protector.Protect(JsonSerializer.Serialize(contextoEstrutural, Json), new SecretBinding("pending-params", contexto.TenantId, execucao.Id, string.Empty));
                 execucao.AwaitConfirmation(protegido.Ciphertext, protegido.KeyId, agora.AddMinutes(_options.ConfirmationTtlMinutes));
             }
             catch (CapabilitiesUnavailableException)
@@ -297,8 +324,14 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
             return new CapabilityResult(execucao.Id, CapabilityExecutionStatus.AwaitingConfirmation, ConfirmationExpiresAt: execucao.ConfirmationExpiresAt);
         }
 
-        return await RunAsync(execucao, definicao, conexao, validacao.Values, cancellationToken);
+        return await RunAsync(execucao, definicao, conexao, validacao.Values, new AdmissionScope(scope ?? conexao.OrganizationId, scope is null ? null : scopeBusinessUnit, scope is null ? null : scopeDepartment), cancellationToken);
     }
+
+    /// <summary>O conteúdo cifrado de uma escrita pendente de confirmação: os parâmetros validados e o contexto estrutural da operação (v2).</summary>
+    private sealed record PendingPayload(int V, IReadOnlyDictionary<string, object> Values, Guid? Organization, Guid? BusinessUnit, Guid? Department);
+
+    /// <summary>O contexto estrutural em que a operação externa será ADMITIDA (organização, unidade e setor da sessão).</summary>
+    private readonly record struct AdmissionScope(Guid? Organization, Guid? BusinessUnit, Guid? Department);
 
     // ---------------------------------------------------------------- confirmação
 
@@ -341,10 +374,26 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
         }
 
         IReadOnlyDictionary<string, object> valores;
+        var escopoDaAdmissao = new AdmissionScope(execucao.OrganizationId, null, null);
         try
         {
             var texto = _protector.Unprotect(new ProtectedSecret(execucao.PendingKeyId ?? string.Empty, execucao.PendingCiphertext ?? string.Empty), new SecretBinding("pending-params", execucao.TenantId, execucao.Id, string.Empty));
-            var bruto = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(texto, Json) ?? [];
+            Dictionary<string, JsonElement> bruto;
+            using (var documento = JsonDocument.Parse(texto))
+            {
+                var raiz = documento.RootElement;
+                if (raiz.ValueKind == JsonValueKind.Object && raiz.TryGetProperty("v", out var versao) && versao.ValueKind == JsonValueKind.Number && versao.TryGetInt32(out var v) && v == 2
+                    && raiz.TryGetProperty("values", out var parametrosPendentes) && parametrosPendentes.ValueKind == JsonValueKind.Object)
+                {
+                    bruto = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(parametrosPendentes.GetRawText(), Json) ?? [];
+                    escopoDaAdmissao = new AdmissionScope(ReadGuid(raiz, "organization") ?? execucao.OrganizationId, ReadGuid(raiz, "businessUnit"), ReadGuid(raiz, "department"));
+                }
+                else
+                {
+                    bruto = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(texto, Json) ?? [];
+                }
+            }
+
             var revalidado = ParameterValidator.Validate(definicao.Spec.Parameters, bruto);
             if (!revalidado.IsValid)
             {
@@ -379,8 +428,11 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
         }
 
         await _auth.WriteAsync("capabilities.execution.confirm", CapabilitiesAuthorizer.ExecutionResource, execucao.Id, AuditOutcome.Success, cancellationToken);
-        return await RunAsync(execucao, definicao, conexao, valores, cancellationToken);
+        return await RunAsync(execucao, definicao, conexao, valores, escopoDaAdmissao, cancellationToken);
     }
+
+    private static Guid? ReadGuid(JsonElement raiz, string nome) =>
+        raiz.TryGetProperty(nome, out var valor) && valor.ValueKind == JsonValueKind.String && valor.TryGetGuid(out var id) ? id : null;
 
     public async Task<CapabilityResult> CancelAsync(Guid executionId, CancellationToken cancellationToken = default)
     {
@@ -418,6 +470,7 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
         CapabilityDefinition definicao,
         IntegrationConnection conexao,
         IReadOnlyDictionary<string, object> valores,
+        AdmissionScope escopo,
         CancellationToken cancellationToken)
     {
         var spec = definicao.Spec;
@@ -444,6 +497,14 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
         var repete = !escrita || comprovada;
         var chamada = new ConnectorCall(CapabilityRuntime.ToConnector(conexao, segredo), spec, valores, escrita ? execucao.IdempotencyKey : null, repete, escrita, repete ? spec.MaxAttempts : 1);
 
+        // E06-04, ADMISSÃO EFETIVA. O ponto de linearização é ESTA leitura do gate (estado confirmado do Tenancy), feita depois de TODA a preparação que pode esperar (parâmetros, segredo, conector, montagem da chamada) e imediatamente
+        // antes de invocar o conector; entre ela e a invocação não há espera de banco nem de rede. Antes dela a operação (inclusive a pendente de confirmação, que NUNCA é "já admitida") não foi admitida e é recusada; depois dela,
+        // admitida, pode concluir (não se segura trava durante a chamada externa). A recusa grava o desfecho com ZERO tentativas: nenhuma chamada ao sistema externo é contada.
+        if (await RefuseByStructureAsync(execucao, escopo, cancellationToken) is { } recusa)
+        {
+            return recusa;
+        }
+
         ConnectorResult resultado;
         try
         {
@@ -466,6 +527,37 @@ public sealed partial class CapabilityExecutionService : ICapabilityExecutor, IC
 
         var (status, codigo, retentavel, saida) = Interpret(escrita, comprovada, spec, resultado);
         return await FinishAsync(execucao, status, codigo, retentavel, saida, resultado.Attempts, resultado.ElapsedMs, resultado.UpstreamStatus);
+    }
+
+    /// <summary>
+    /// A conferência de admissão (E06-04): estrutura inativa ou bloqueada, ou operação ANTERIOR à última reativação dela (não ganha validade nova por ser retomada ou confirmada depois), não é admitida. Falha fechada: sem leitura do
+    /// gate não há admissão. Devolve o resultado da recusa (já gravado, com zero tentativas), ou <c>null</c> se a operação foi admitida.
+    /// </summary>
+    private async Task<CapabilityResult?> RefuseByStructureAsync(CapabilityExecution execucao, AdmissionScope escopo, CancellationToken cancellationToken)
+    {
+        if (_structureGate is null || escopo.Organization is not { } organizacao)
+        {
+            return null;
+        }
+
+        StructureOperationState estado;
+        try
+        {
+            estado = await _structureGate.GetAsync(execucao.TenantId, organizacao, escopo.BusinessUnit, escopo.Department, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            estado = StructureOperationState.Blocked("unavailable");
+        }
+
+        if (!estado.IsOperational)
+        {
+            return await FinishAsync(execucao, CapabilityExecutionStatus.Failed, "structure-inactive", false, null, 0, 0, null);
+        }
+
+        return estado.OperationalSince is { } reativadaEm && execucao.CreatedAt < reativadaEm
+            ? await FinishAsync(execucao, CapabilityExecutionStatus.Failed, "structure-reactivated-stale", false, null, 0, 0, null)
+            : null;
     }
 
     private static (CapabilityExecutionStatus Status, string? Code, bool Retryable, JsonElement? Output) Interpret(bool escrita, bool comprovada, CapabilityOperationSpec spec, ConnectorResult r)

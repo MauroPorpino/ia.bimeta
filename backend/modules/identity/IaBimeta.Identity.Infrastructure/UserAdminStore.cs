@@ -23,21 +23,50 @@ internal sealed class UserAdminStore : IUserAdminStore
     public Task<T> RunExclusiveAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken) =>
         RunExclusiveAsync(_context.GetRequired().TenantId, action, cancellationToken);
 
+    public async Task AddPendingAuditAsync(PendingAudit audit, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(audit);
+
+        // H06-UI-09: o registro só é atômico com a operação se entra na transação dela, sob a trava. Fora disso a gravação seria um efeito independente: falha fechado.
+        if (_db.Database.CurrentTransaction is null || !_lockHeld)
+        {
+            throw new InvalidOperationException("O registro da confirmação só pode ser guardado dentro da transação da operação (trava de admissão do tenant).");
+        }
+
+        _db.AuditOutbox.Add(audit);
+        await _db.SaveChangesAsync(cancellationToken);
+    }
+
     public async Task<T> RunExclusiveAsync<T>(TenantId tenantId, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken)
     {
         if (_db.Database.CurrentTransaction is not null)
         {
+            // R4-08 (11.3): reaproveitar a transação só é seguro se ELA já detém a trava de admissão deste store (reentrância); uma transação aberta por outro caminho, sem a trava, falha fechada.
+            if (!_lockHeld)
+            {
+                throw new InvalidOperationException("Já existe uma transação aberta que não detém a trava de admissão do tenant: a operação exclusiva não pode presumir a coordenação.");
+            }
+
             return await action(cancellationToken);
         }
 
         await using var transacao = await _db.Database.BeginTransactionAsync(cancellationToken);
         var chave = UserAdmissionLock.KeyFor(tenantId);
         await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({chave}, 0))", cancellationToken);
-
-        var resultado = await action(cancellationToken);
-        await transacao.CommitAsync(cancellationToken);
-        return resultado;
+        _lockHeld = true;
+        try
+        {
+            var resultado = await action(cancellationToken);
+            await transacao.CommitAsync(cancellationToken);
+            return resultado;
+        }
+        finally
+        {
+            _lockHeld = false;
+        }
     }
+
+    private bool _lockHeld;
 
     public async Task<SeatUsage> GetSeatUsageAsync(TenantId tenantId, DateTimeOffset now, CancellationToken cancellationToken)
     {

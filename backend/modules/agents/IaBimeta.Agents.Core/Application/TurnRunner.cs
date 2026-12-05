@@ -75,6 +75,7 @@ public sealed class TurnRunner
     private readonly IntegrationLookupService? _lookups;
     private readonly ITenantOperationGate? _gate;
     private readonly ITenantAiGate? _aiGate;
+    private readonly IStructureOperationGate? _structureGate;
 
     public TurnRunner(
         IAiTurnStore store,
@@ -90,10 +91,12 @@ public sealed class TurnRunner
         ISemanticDecisionRecorder? semanticDecisions = null,
         IntegrationLookupService? lookups = null,
         ITenantOperationGate? operationGate = null,
-        ITenantAiGate? aiGate = null)
+        ITenantAiGate? aiGate = null,
+        IStructureOperationGate? structureGate = null)
     {
         _gate = operationGate;
         _aiGate = aiGate;
+        _structureGate = structureGate;
         _lookups = lookups;
         _search = search;
         _semanticSettings = semanticSettings;
@@ -174,6 +177,31 @@ public sealed class TurnRunner
 
         var concessao = inicio.Grant!;
         var snapshot = inicio.Snapshot!;
+
+        // Etapa 06 (decisão 08): organização, unidade ou setor da sessão inativo (ou bloqueado por uma superior): nenhuma geração de IA. O turno encerra sem resposta e volta a esperar, sem gastar tentativa; um turno anterior à
+        // última reativação da estrutura é cancelado, nunca executado (sem resposta automática a mensagem antiga). A mensagem do cliente continua guardada para o atendimento humano autorizado.
+        if (_structureGate is not null && snapshot.OrganizationId is { } organizacaoDaSessao)
+        {
+            var estrutura = await _structureGate.GetAsync(turno.TenantId, organizacaoDaSessao, snapshot.BusinessUnitId, snapshot.DepartmentId, ct);
+            if (!estrutura.IsOperational)
+            {
+                await EndConversationTurnAsync(turno, concessao, TurnEndReason.Discarded);
+
+                // R4-05: contexto fora da abrangência do setor: não é suspensão, é recusa permanente para ESTE turno (se a abrangência voltar, o corte de atendimento o tornaria obsoleto de qualquer modo): cancela em vez de reenfileirar a cada minuto.
+                if (estrutura.IsCoverageBlocked)
+                {
+                    return await CancelAsync(turno, lane, "structure-coverage");
+                }
+
+                return await RetryAsync(turno, lane, TimeSpan.FromMinutes(1), countAttempt: false, "structure-inactive");
+            }
+
+            if (estrutura.OperationalSince is { } estruturaDesde && turno.LastReceivedAt < estruturaDesde)
+            {
+                await EndConversationTurnAsync(turno, concessao, TurnEndReason.Discarded);
+                return await CancelAsync(turno, lane, "structure-reactivated-stale");
+            }
+        }
 
         // O grupo: as mensagens do cliente ainda sem resposta. Nenhuma: nada a fazer (a resposta já cobriu, ou o retorno à IA veio sem pendentes).
         var grupo = snapshot.Messages.Where(m => m.IsPending).OrderBy(m => m.MessageSeq).ToList();
@@ -346,7 +374,7 @@ public sealed class TurnRunner
         Guid primeiraChamada,
         CancellationToken ct)
     {
-        var consulta = await _lookups!.ExecuteAsync(turno.Id, turno.SessionId, snapshot.OrganizationId, decisao, oferta, ct);
+        var consulta = await _lookups!.ExecuteAsync(turno.Id, turno.SessionId, snapshot.OrganizationId, snapshot.BusinessUnitId, snapshot.DepartmentId, decisao, oferta, ct);
 
         var vivo = await _store.FindAsync(turno.Id, CancellationToken.None);
         if (vivo is null || vivo.State != AiTurnState.Running || vivo.LaneToken != lane)

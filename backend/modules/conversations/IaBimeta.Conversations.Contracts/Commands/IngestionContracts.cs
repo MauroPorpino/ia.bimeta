@@ -92,7 +92,11 @@ public sealed record IngestInboundMessageCommand(
     HandlingMode InitialHandlingMode = HandlingMode.AiAutonomous,
     ChannelData? ChannelData = null,
     AssociationMode AssociationMode = AssociationMode.Contact,
-    InboundAttachment? Attachment = null);
+    InboundAttachment? Attachment = null,
+    // R6-01: o instante em que o Receiver aceitou a mensagem (nulo nas origens sem Inbox, como o chat embutido e o simulador). R8-01: o snapshot transacional que o Receiver tomou ao recebê-la, a evidência durável da ordem da recepção
+    // contra as restaurações de estrutura (nulo nos eventos anteriores e nas origens sem Inbox).
+    DateTimeOffset? ReceivedAt = null,
+    string? ReceiptSnapshot = null);
 
 public enum IngestOutcome
 {

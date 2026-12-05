@@ -39,11 +39,27 @@ public class UserServiceTests
 
         public void ComoSistema() => Holder.Set(new RequestContext(Tenant, "development-seed"));
 
+        /// <summary>O ator administrativo EXISTE e tem a autoridade persistida (E06-03: ela é relida dentro da trava): um usuário federado ativo (não conta como administrador nem ocupa vaga) com a concessão do papel.</summary>
+        private readonly HashSet<Guid> _atores = new();
+
+        public IEnumerable<User> UsuariosSemAtores => Dados.Usuarios.Where(u => !_atores.Contains(u.Id));
+
+        public IEnumerable<UserOrganizationGrant> ConcessoesSemAtores => Dados.Concessoes.Where(g => !_atores.Contains(g.UserId));
+
+        private Guid PersistirAtor(Role papel, Guid? organizacao)
+        {
+            var ator = User.CreateFederated(Tenant, "Ator administrativo", DateTimeOffset.UtcNow);
+            Dados.Usuarios.Add(ator);
+            _atores.Add(ator.Id);
+            Dados.Concessoes.Add(UserOrganizationGrant.Create(Tenant, ator.Id, organizacao, papel, DateTimeOffset.UtcNow, null));
+            return ator.Id;
+        }
+
         public void ComoUsuario(params PermissionGrant[] permissoes) =>
             Holder.Set(new RequestContext(Tenant, "session", new ActorPrincipal(Guid.NewGuid(), Guid.NewGuid(), permissoes)));
 
         public void ComoPapel(Role papel, Guid? organizacao) =>
-            ComoUsuario(RolePermissions.Expand(papel, organizacao).ToArray());
+            Holder.Set(new RequestContext(Tenant, "session", new ActorPrincipal(PersistirAtor(papel, organizacao), Guid.NewGuid(), RolePermissions.Expand(papel, organizacao).ToArray())));
 
         public User NovoUsuario(string email = "bia@exemplo.com")
         {
@@ -65,10 +81,10 @@ public class UserServiceTests
         var criado = await c.Servico.CreateAsync(organizacao, "Bia@Exemplo.com", "Bia", Senhas.Valida, Role.Manager);
 
         Assert.Equal("bia@exemplo.com", criado.Email);
-        var usuario = Assert.Single(c.Dados.Usuarios);
+        var usuario = Assert.Single(c.UsuariosSemAtores);
         Assert.StartsWith("pbkdf2-sha256$", usuario.PasswordHash);
         Assert.DoesNotContain(Senhas.Valida, usuario.PasswordHash);
-        var concessao = Assert.Single(c.Dados.Concessoes);
+        var concessao = Assert.Single(c.ConcessoesSemAtores);
         Assert.Equal(organizacao, concessao.OrganizationId);
         Assert.Equal(Role.Manager, concessao.Role);
         Assert.NotNull(concessao.GrantedByUserId);
@@ -89,7 +105,7 @@ public class UserServiceTests
 
         await Assert.ThrowsAsync<AccessDeniedException>(() => c.Servico.CreateAsync(organizacao, "bia@exemplo.com", "Bia", Senhas.Valida, Role.User));
 
-        Assert.Empty(c.Dados.Usuarios);
+        Assert.Empty(c.UsuariosSemAtores);
         Assert.Equal(AuditOutcome.Denied, Assert.Single(c.Auditoria.Eventos).Entrada.Outcome);
     }
 
@@ -103,7 +119,7 @@ public class UserServiceTests
 
         await Assert.ThrowsAsync<IdentityResourceNotFoundException>(() => c.Servico.CreateAsync(alheia, "bia@exemplo.com", "Bia", Senhas.Valida, Role.User));
 
-        Assert.Empty(c.Dados.Usuarios);
+        Assert.Empty(c.UsuariosSemAtores);
     }
 
     [Fact]
@@ -127,7 +143,7 @@ public class UserServiceTests
         await Assert.ThrowsAsync<IdentityValidationException>(() => c.Servico.CreateAsync(organizacao, "bia@exemplo.com", "Bia", "curta", Role.User));
         await Assert.ThrowsAsync<IdentityValidationException>(() => c.Servico.CreateAsync(organizacao, "bia@exemplo.com", "Bia", Senhas.Valida, (Role)99));
 
-        Assert.Empty(c.Dados.Usuarios);
+        Assert.Empty(c.UsuariosSemAtores);
     }
 
     [Fact]
@@ -155,7 +171,7 @@ public class UserServiceTests
         await c.Servico.GrantRoleAsync(organizacao, usuario.Id, Role.User);
         await c.Servico.GrantRoleAsync(organizacao, usuario.Id, Role.Manager);
 
-        var concessao = Assert.Single(c.Dados.Concessoes);
+        var concessao = Assert.Single(c.ConcessoesSemAtores);
         Assert.Equal(Role.Manager, concessao.Role);
         Assert.Equal(2, c.Auditoria.Entradas.Count(e => e.Operation == "identity.grant.set" && e.Outcome == AuditOutcome.Success));
     }
@@ -170,7 +186,7 @@ public class UserServiceTests
 
         await Assert.ThrowsAsync<AccessDeniedException>(() => c.Servico.GrantRoleAsync(organizacao, usuario.Id, Role.OrganizationAdmin));
 
-        Assert.Empty(c.Dados.Concessoes);
+        Assert.Empty(c.ConcessoesSemAtores);
         Assert.Equal(AuditOutcome.Denied, Assert.Single(c.Auditoria.Eventos).Entrada.Outcome);
     }
 
@@ -206,7 +222,7 @@ public class UserServiceTests
 
         await c.Servico.RevokeRoleAsync(organizacao, usuario.Id);
 
-        Assert.Empty(c.Dados.Concessoes);
+        Assert.Empty(c.ConcessoesSemAtores);
         Assert.Contains(c.Auditoria.Entradas, e => e.Operation == "identity.grant.revoke" && e.Outcome == AuditOutcome.Success);
     }
 
@@ -249,7 +265,8 @@ public class UserServiceTests
 
         var lista = await c.Servico.ListAsync(organizacao);
 
-        Assert.Equal(new[] { "admin@exemplo.com", "bia@exemplo.com" }, lista.Select(u => u.Email).OrderBy(e => e));
+        // O ator administrativo (federado) também é um usuário da organização e se lista a si mesmo: fora da comparação.
+        Assert.Equal(new[] { "admin@exemplo.com", "bia@exemplo.com" }, lista.Where(u => !u.Email.StartsWith("fed.")).Select(u => u.Email).OrderBy(e => e));
         Assert.True(lista.Single(u => u.Email == "admin@exemplo.com").TenantWide);
         Assert.False(lista.Single(u => u.Email == "bia@exemplo.com").TenantWide);
     }
@@ -303,10 +320,10 @@ public class UserServiceTests
         Assert.True(await c.Servico.EnsureTenantAdministratorAsync("admin@exemplo.com", "Admin", Senhas.Valida));
         Assert.False(await c.Servico.EnsureTenantAdministratorAsync("ADMIN@exemplo.com", "Admin", Senhas.Valida));
 
-        var concessao = Assert.Single(c.Dados.Concessoes);
+        var concessao = Assert.Single(c.ConcessoesSemAtores);
         Assert.Null(concessao.OrganizationId);
         Assert.Equal(Role.OrganizationAdmin, concessao.Role);
-        Assert.Single(c.Dados.Usuarios);
+        Assert.Single(c.UsuariosSemAtores);
     }
 
     [Fact]
@@ -317,7 +334,7 @@ public class UserServiceTests
 
         await Assert.ThrowsAsync<AccessDeniedException>(() => c.Servico.EnsureTenantAdministratorAsync("admin@exemplo.com", "Admin", Senhas.Valida));
 
-        Assert.Empty(c.Dados.Usuarios);
+        Assert.Empty(c.UsuariosSemAtores);
     }
 
     [Fact]

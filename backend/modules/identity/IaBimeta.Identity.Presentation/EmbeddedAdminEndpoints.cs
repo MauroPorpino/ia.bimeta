@@ -90,7 +90,65 @@ internal static class EmbeddedAdminEndpoints
         conexoes.MapPost("/{id:guid}/sessions/revoke", async (Guid id, RevokeEmbeddedSessionsRequest? pedido, IntegrationAdminService servico, CancellationToken ct) =>
             Results.Ok(new { revoked = await servico.RevokeSessionsAsync(id, pedido?.ExternalUserId, ct) }));
 
+        // Mapeamentos de identificadores externos (organização, unidade, setor) da conexão (Etapa 06): código TEXTO, espaço próprio por conexão, sem ambiguidade, sem permissão automática.
+        conexoes.MapGet("/{id:guid}/structure-mappings", async (Guid id, string? kind, string? search, StructureMappingService servico, CancellationToken ct) =>
+        {
+            if (!TryKind(kind, true, out var tipo))
+            {
+                return Invalid();
+            }
+
+            return Results.Ok(await servico.ListAsync(id, tipo, search, ct));
+        });
+
+        conexoes.MapPost("/{id:guid}/structure-mappings", async (Guid id, CreateStructureMappingRequest pedido, StructureMappingService servico, CancellationToken ct) =>
+        {
+            if (!TryKind(pedido.Kind, false, out var tipo) || tipo is null)
+            {
+                return Invalid();
+            }
+
+            var criado = await servico.CreateAsync(id, tipo.Value, pedido.ExternalCode, pedido.OrganizationId, pedido.BusinessUnitId, pedido.DepartmentId, ct);
+            return Results.Created($"/embedded/connections/{id}/structure-mappings/{criado.Id}", criado);
+        });
+
+        conexoes.MapPut("/{id:guid}/structure-mappings/{mappingId:guid}", async (Guid id, Guid mappingId, ChangeStructureMappingRequest pedido, StructureMappingService servico, CancellationToken ct) =>
+            Results.Ok(await servico.ChangeCodeAsync(id, mappingId, pedido.ExternalCode, ct)));
+
+        conexoes.MapPost("/{id:guid}/structure-mappings/{mappingId:guid}/disable", async (Guid id, Guid mappingId, StructureMappingService servico, CancellationToken ct) =>
+            Results.Ok(await servico.SetActiveAsync(id, mappingId, false, ct)));
+
+        conexoes.MapPost("/{id:guid}/structure-mappings/{mappingId:guid}/enable", async (Guid id, Guid mappingId, StructureMappingService servico, CancellationToken ct) =>
+            Results.Ok(await servico.SetActiveAsync(id, mappingId, true, ct)));
+
+        conexoes.MapGet("/{id:guid}/structure-mappings/resolve", async (Guid id, string? kind, string? code, StructureMappingService servico, CancellationToken ct) =>
+        {
+            if (!TryKind(kind, false, out var tipo) || tipo is null)
+            {
+                return Invalid();
+            }
+
+            return Results.Ok(await servico.ResolveAsync(id, tipo.Value, code, ct));
+        });
+
         return app;
+    }
+
+    private static bool TryKind(string? valor, bool optional, out MappedStructureKind? tipo)
+    {
+        tipo = null;
+        if (string.IsNullOrWhiteSpace(valor))
+        {
+            return optional;
+        }
+
+        if (!Enum.TryParse<MappedStructureKind>(valor, ignoreCase: true, out var lido) || !Enum.IsDefined(lido))
+        {
+            return false;
+        }
+
+        tipo = lido;
+        return true;
     }
 
     private static bool TryModes(string? mode, string? provisioning, out EmbeddedMode embeddedMode, out ProvisioningMode provisioningMode)

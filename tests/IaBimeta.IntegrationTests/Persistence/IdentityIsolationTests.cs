@@ -336,8 +336,8 @@ public sealed class IdentityIsolationTests(PostgresFixture banco)
         var loja = escopo.ServiceProvider.GetRequiredService<IAuthenticationStore>();
         var embutido = escopo.ServiceProvider.GetRequiredService<IEmbeddedStore>();
 
-        var noLimite = new SessionAuthenticator(loja, embutido, tenants, new RelogioFixoEm(DateTimeOffset.UtcNow.AddHours(8).AddMinutes(-1)));
-        var depois = new SessionAuthenticator(loja, embutido, tenants, new RelogioFixoEm(DateTimeOffset.UtcNow.AddHours(8).AddMinutes(1)));
+        var noLimite = new SessionAuthenticator(loja, embutido, tenants, new RelogioFixoEm(DateTimeOffset.UtcNow.AddHours(8).AddMinutes(-1)), new LeitorSemVinculos());
+        var depois = new SessionAuthenticator(loja, embutido, tenants, new RelogioFixoEm(DateTimeOffset.UtcNow.AddHours(8).AddMinutes(1)), new LeitorSemVinculos());
 
         Assert.NotNull(await noLimite.AuthenticateAsync(login.Token));
         Assert.Null(await depois.AuthenticateAsync(login.Token));

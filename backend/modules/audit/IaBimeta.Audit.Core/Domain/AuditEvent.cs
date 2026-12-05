@@ -29,8 +29,10 @@ public sealed class AuditEvent : ITenantOwned
         string operation,
         string resourceType,
         string? resourceId,
-        AuditOutcome outcome)
+        AuditOutcome outcome,
+        string? reason = null)
     {
+        Reason = reason;
         Id = id;
         TenantId = tenantId;
         OccurredAt = occurredAt;
@@ -61,6 +63,14 @@ public sealed class AuditEvent : ITenantOwned
     public string? ResourceId { get; }
 
     public AuditOutcome Outcome { get; }
+
+    /// <summary>
+    /// H06-UI-09: o motivo informado pela pessoa que confirmou uma operação sensível (obrigatório só nas operações definidas pela decisão). Desde a decisão de 05/12/2026 (alternativa B) é um CÓDIGO predefinido da operação (validado pelo Identity), não texto livre; a trilha mantém a validação defensiva de formato (sem caracteres de
+    /// controle, até <see cref="ReasonMaxLength"/>). Registros anteriores à decisão podem trazer texto livre e são preservados. Nulo nos demais eventos.
+    /// </summary>
+    public string? Reason { get; }
+
+    public const int ReasonMaxLength = 300;
 
     public static AuditEvent Create(TenantId tenantId, Guid? actorUserId, string actorOrigin, AuditEntry entry, DateTimeOffset now)
     {
@@ -98,9 +108,20 @@ public sealed class AuditEvent : ITenantOwned
             throw new AuditValidationException("A chave de idempotência da auditoria não pode ser vazia.");
         }
 
+        var motivo = entry.Reason?.Trim();
+        if (motivo is { Length: 0 })
+        {
+            motivo = null;
+        }
+
+        if (motivo is not null && (motivo.Length > ReasonMaxLength || motivo.Any(char.IsControl)))
+        {
+            throw new AuditValidationException($"O motivo da auditoria deve ter até {ReasonMaxLength} caracteres, sem caracteres de controle.");
+        }
+
         // A chave de idempotência é o próprio identificador do evento: a chave primária (tenant, id) é quem impede a duplicidade.
         return new AuditEvent(
-            entry.IdempotencyKey ?? Guid.CreateVersion7(), tenantId, now, actorUserId, actorOrigin, entry.Operation, entry.ResourceType, entry.ResourceId, entry.Outcome);
+            entry.IdempotencyKey ?? Guid.CreateVersion7(), tenantId, now, actorUserId, actorOrigin, entry.Operation, entry.ResourceType, entry.ResourceId, entry.Outcome, motivo);
     }
 
     private static bool IsValidName(string? valor, int tamanhoMaximo) =>

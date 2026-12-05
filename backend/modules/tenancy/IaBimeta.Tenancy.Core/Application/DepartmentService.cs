@@ -46,7 +46,7 @@ public sealed class DepartmentService
             _audit, contexto, Permission.StructureManage, unidade.OrganizationId,
             "tenancy.department.create", "business-unit", unidade.Id.ToString(), cancellationToken);
 
-        var setor = Department.Create(contexto.TenantId, unidade.Id, name, _clock.GetUtcNow());
+        var setor = Department.Create(contexto.TenantId, unidade.OrganizationId, unidade.Id, name, _clock.GetUtcNow());
         await _departments.AddAsync(setor, cancellationToken);
 
         await _audit.WriteAsync(new AuditEntry("tenancy.department.create", ResourceType, setor.Id.ToString(), AuditOutcome.Success), cancellationToken);
@@ -64,7 +64,7 @@ public sealed class DepartmentService
             "tenancy.department.list", "business-unit", unidade.Id.ToString(), cancellationToken);
 
         var setores = await _departments.ListByBusinessUnitAsync(unidade.Id, cancellationToken);
-        return setores.Select(DepartmentView.From).ToList();
+        return setores.Select(s => DepartmentView.From(s)).ToList();
     }
 
     /// <summary>Um setor de outro tenant, ou de organização sem permissão de leitura, devolve <c>null</c> (TEN-2).</summary>
@@ -78,8 +78,8 @@ public sealed class DepartmentService
             return null;
         }
 
-        var unidade = await _units.FindByIdAsync(setor.BusinessUnitId, cancellationToken);
-        if (unidade is null || !contexto.IsAllowed(Permission.StructureRead, unidade.OrganizationId))
+        // O setor sempre tem organização responsável (a unidade é opcional): a permissão vale sobre ela.
+        if (!contexto.IsAllowed(Permission.StructureRead, setor.OrganizationId))
         {
             return null;
         }

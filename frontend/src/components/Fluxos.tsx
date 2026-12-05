@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { descreverErro, type ApiClient } from '../api/client';
 import type { CurrentUser, WorkflowSummary } from '../api/types';
+import { nomeDaOrganizacaoNoContexto, useContextoEmpresarial } from '../contexto-empresarial';
 import { AtivacoesDeFluxo } from './AtivacoesDeFluxo';
 import { EditorDeFluxo, type FluxoEmEdicao } from './EditorDeFluxo';
 import { HistoricoDeFluxos } from './HistoricoDeFluxos';
@@ -45,6 +46,7 @@ export function Fluxos({ api, me, oculto = false }: Props) {
   const [chave, setChave] = useState('');
   const [nome, setNome] = useState('');
   const [organizacao, setOrganizacao] = useState('');
+  const { estrutura } = useContextoEmpresarial();
   const [ocupado, setOcupado] = useState(false);
   const [aba, setAba] = useState<Aba>('fluxos');
   const [abertas, setAbertas] = useState<Set<Aba>>(new Set<Aba>(['fluxos']));
@@ -171,7 +173,7 @@ export function Fluxos({ api, me, oculto = false }: Props) {
                 <select id="novo-fluxo-org" value={org} onChange={(e) => setOrganizacao(e.target.value)}>
                   {organizacoes.map((o) => (
                     <option key={o} value={o}>
-                      Organização {o.slice(0, 8)}
+                      {nomeDaOrganizacaoNoContexto(o, estrutura)}
                     </option>
                   ))}
                 </select>

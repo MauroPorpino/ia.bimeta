@@ -20,6 +20,14 @@ internal sealed class BusinessUnitConfiguration : IEntityTypeConfiguration<Busin
         builder.Property(u => u.OrganizationId).HasColumnName("organization_id");
         builder.Property(u => u.Name).HasColumnName("name").HasMaxLength(BusinessUnit.NameMaxLength).IsRequired();
         builder.Property(u => u.Kind).HasColumnName("kind").HasConversion<short>();
+        builder.Property(u => u.TaxId).HasColumnName("tax_id").HasMaxLength(StructureRules.TaxIdMaxLength);
+        builder.Property(u => u.Address).HasColumnName("address").HasMaxLength(StructureRules.AddressMaxLength);
+        builder.Property(u => u.Phone).HasColumnName("phone").HasMaxLength(StructureRules.PhoneMaxLength);
+        builder.Property(u => u.Email).HasColumnName("email").HasMaxLength(StructureRules.EmailMaxLength);
+        builder.Property(u => u.TimeZone).HasColumnName("time_zone").HasMaxLength(64);
+        builder.Property(u => u.IsActive).HasColumnName("is_active");
+        builder.Property(u => u.StatusChangedAt).HasColumnName("status_changed_at");
+        builder.Property(u => u.ReactivatedAt).HasColumnName("reactivated_at");
         builder.Property(u => u.CreatedAt).HasColumnName("created_at");
 
         // A referência carrega o tenant: o banco recusa uma unidade ligada à organização de outro tenant.

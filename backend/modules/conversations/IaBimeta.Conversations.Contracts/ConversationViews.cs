@@ -69,7 +69,8 @@ public sealed record MessageView(
     MessageLocaleOrigin? LocaleOrigin = null,
     string? TemplateName = null,
     AttachmentView? Attachment = null,
-    bool IsOptOutCommand = false);
+    bool IsOptOutCommand = false,
+    bool ReceivedWhileStructureBlocked = false);
 
 /// <summary>
 /// Um encaminhamento da sessão entre unidades (e setores): de onde, para onde, quem pediu, por quê e quando. O rastro é só

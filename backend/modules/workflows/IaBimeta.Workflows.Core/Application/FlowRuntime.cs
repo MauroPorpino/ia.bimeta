@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using IaBimeta.Capabilities.Contracts;
@@ -49,6 +49,7 @@ public sealed class FlowRuntime
     private readonly TimeProvider _clock;
     private readonly FlowInterpreter _interpreter;
     private readonly ITenantOperationGate? _gate;
+    private readonly IStructureOperationGate? _structureGate;
 
     public FlowRuntime(
         IFlowRuntimeStore store,
@@ -64,9 +65,11 @@ public sealed class FlowRuntime
         IRequestContextAccessor context,
         WorkflowsOptions options,
         TimeProvider clock,
-        ITenantOperationGate? operationGate = null)
+        ITenantOperationGate? operationGate = null,
+        IStructureOperationGate? structureGate = null)
     {
         _gate = operationGate;
+        _structureGate = structureGate;
         _store = store;
         _versions = versions;
         _cipher = cipher;
@@ -149,6 +152,23 @@ public sealed class FlowRuntime
             }
         }
 
+        // E06-04: a estrutura da sessão (organização, unidade e setor, o contexto COMPLETO) também precisa estar operacional. Inativa: a instância espera, sem rodar nada nem gastar tentativa. Criada antes da última reativação
+        // da estrutura: é do período do bloqueio e não ganha validade nova por ser retomada agora (cancelamento seguro, sem mensagem e sem consulta externa; a mensagem NOVA do cliente volta ao agente).
+        if (!inst.IsTerminal)
+        {
+            var estrutura = await StructureStateAsync(inst, cancellationToken);
+            if (estrutura is { IsOperational: false })
+            {
+                return await RefuseStructureAsync(inst, estrutura, cancellationToken);
+            }
+
+            if (estrutura?.OperationalSince is { } estruturaReativada && inst.CreatedAt < estruturaReativada)
+            {
+                await CancelAsync(inst, "structure-reactivated-stale", release: false, cancellationToken);
+                return FlowRunOutcome.Finished;
+            }
+        }
+
         var graph = await LoadGraphAsync(inst, cancellationToken);
         if (graph is null)
         {
@@ -193,6 +213,28 @@ public sealed class FlowRuntime
                     }
                 }
 
+                // E06-04: a mesma conferência da estrutura IMEDIATAMENTE antes de admitir os efeitos (a desativação pode ter vindo durante as passadas anteriores). Efeito preparado antes da última reativação da estrutura nunca é realizado.
+                var estruturaAgora = await StructureStateAsync(inst, cancellationToken);
+                if (estruturaAgora is { IsOperational: false })
+                {
+                    return await RefuseStructureAsync(inst, estruturaAgora, cancellationToken);
+                }
+
+                if (estruturaAgora?.OperationalSince is { } estruturaCorte)
+                {
+                    var anteriores = abertos.Where(e => e.CreatedAt < estruturaCorte).ToList();
+                    if (anteriores.Count > 0)
+                    {
+                        foreach (var antigo in anteriores)
+                        {
+                            Complete(antigo, EffectState.Superseded, "structure-reactivated-stale");
+                        }
+
+                        await _store.SaveAsync(cancellationToken);
+                        continue;
+                    }
+                }
+
                 if (!await ExecuteEffectsAsync(inst, graph, abertos, cancellationToken))
                 {
                     if (inst.IsTerminal)
@@ -228,15 +270,41 @@ public sealed class FlowRuntime
         return FlowRunOutcome.Yielded;
     }
 
-    /// <summary>
-    /// A empresa deixou de estar operacional: só o lease é solto. O instante do próximo olhar NÃO muda (não é empurrado para depois da reativação): a instância continua "devida desde antes" e, reativada a empresa, é reconhecida
-    /// como gatilho antigo e cancelada com segurança, nunca executada sozinha. Sem rodar, sem gastar tentativa e sem apagar nada (o executor do Worker nem reivindica empresa suspensa, então não há laço de reivindicação).
-    /// </summary>
+    /// <summary>A situação operacional efetiva da estrutura da sessão da instância (organização, unidade e setor). Sem a porta (módulo isolado), nulo: nada a conferir. Sessão que não é mais encontrada: bloqueada (falha fechada).</summary>
+    private async Task<StructureOperationState?> StructureStateAsync(FlowInstance inst, CancellationToken cancellationToken)
+    {
+        if (_structureGate is null)
+        {
+            return null;
+        }
+
+        var sessao = await _queries.GetSessionAsync(inst.SessionId, cancellationToken);
+        return sessao is null
+            ? StructureOperationState.Blocked("not-found")
+            : await _structureGate.GetAsync(Tenant, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId, cancellationToken);
+    }
+
     private async Task<FlowRunOutcome> DeferForSuspensionAsync(FlowInstance inst, CancellationToken ct)
     {
-        inst.ReleaseLease(Now);
+        // R5-04: o próximo olhar é ADIADO (e o lease solto). Só soltar o lease deixava a instância devida: ela voltava ao topo do lote em todo ciclo e as legítimas nunca eram reivindicadas. Nenhuma tentativa é gasta e nada do histórico muda.
+        inst.Defer(Now + _options.BlockedRetryDelay, Now);
         await _store.SaveAsync(ct);
         return FlowRunOutcome.Waiting;
+    }
+
+    /// <summary>
+    /// R5-04: uma instância cujo contexto saiu da ABRANGÊNCIA do setor é uma recusa permanente, não uma suspensão: se a abrangência voltar, o corte de atendimento a torna obsoleta de qualquer modo. Ela é cancelada com segurança (sem mensagem,
+    /// sem consulta externa, histórico preservado, o atendimento não é encerrado nem transferido) em vez de ser reivindicada indefinidamente. A mensagem nova do cliente volta ao agente.
+    /// </summary>
+    private async Task<FlowRunOutcome> RefuseStructureAsync(FlowInstance inst, StructureOperationState estrutura, CancellationToken ct)
+    {
+        if ((estrutura.IsCoverageBlocked || estrutura.BlockedBy == "not-found") && !inst.IsTerminal)
+        {
+            await CancelAsync(inst, "structure-coverage-blocked", release: false, ct);
+            return FlowRunOutcome.Finished;
+        }
+
+        return await DeferForSuspensionAsync(inst, ct);
     }
 
     // ------------------------------------------------------------------ entrada
@@ -319,7 +387,7 @@ public sealed class FlowRuntime
                 return null;
             }
 
-            var doCliente = historico.Items.Where(m => m.Direction == MessageDirection.Inbound && m.Author == MessageAuthor.Customer && !m.IsOptOutCommand).OrderBy(m => m.MessageSeq).ToList();
+            var doCliente = historico.Items.Where(m => m.Direction == MessageDirection.Inbound && m.Author == MessageAuthor.Customer && !m.IsOptOutCommand && !m.ReceivedWhileStructureBlocked).OrderBy(m => m.MessageSeq).ToList();
             if (doCliente.Count > 0 || historico.NextCursor is null)
             {
                 return doCliente;
@@ -643,8 +711,9 @@ public sealed class FlowRuntime
             }
 
             iniciouConsulta = true;
+            var sessaoDaConsulta = await _queries.GetSessionAsync(inst.SessionId, ct);
             var execucao = await _capabilities.ExecuteAsync(
-                new CapabilityInvocation(chave, parametros, CapabilityCaller.Workflow, null, inst.SessionId, $"wf-{inst.Id:N}-{e.Step}", inst.OrganizationId), limite.Token);
+                new CapabilityInvocation(chave, parametros, CapabilityCaller.Workflow, null, inst.SessionId, $"wf-{inst.Id:N}-{e.Step}", inst.OrganizationId, sessaoDaConsulta?.BusinessUnitId, sessaoDaConsulta?.DepartmentId), limite.Token);
             if (execucao.Status == CapabilityExecutionStatus.Succeeded)
             {
                 return (true, Flatten(execucao.Output), null);

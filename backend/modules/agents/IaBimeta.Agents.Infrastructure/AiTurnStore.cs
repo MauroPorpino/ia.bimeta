@@ -128,13 +128,15 @@ internal sealed class PendingTurnSource : IPendingTurnSource
         _db = db;
     }
 
-    public async Task<IReadOnlyList<Guid>> ListTenantsWithDueTurnsAsync(DateTimeOffset now, int take, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Guid>> ListTenantsWithDueTurnsAsync(DateTimeOffset now, int take, CancellationToken cancellationToken, IReadOnlyCollection<Guid>? exclude = null)
     {
+        var fora = exclude is { Count: > 0 } ? exclude.Select(g => new IaBimeta.SharedKernel.TenantId(g)).ToList() : null;
         var tenants = await _db.Turns.IgnoreQueryFilters().AsNoTracking()
             .Where(t =>
                 (t.State == AiTurnState.Scheduled && t.FireAt <= now)
                 || (t.State == AiTurnState.Ready && (t.NextAttemptAt ?? t.FireAt) <= now)
                 || (t.State == AiTurnState.Running && t.LeaseExpiresAt <= now))
+            .Where(t => fora == null || !fora.Contains(t.TenantId))
             .GroupBy(t => t.TenantId)
             .OrderBy(g => g.Min(t => t.NextAttemptAt ?? t.FireAt))
             .Select(g => g.Key)

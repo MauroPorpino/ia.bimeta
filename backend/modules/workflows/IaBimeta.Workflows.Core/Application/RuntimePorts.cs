@@ -37,7 +37,8 @@ public interface IFlowRuntimeStore
     Task SaveAsync(CancellationToken cancellationToken);
 
     /// <summary>Os tenants com instância devida (próximo olhar vencido, sem lease vigente). Entre tenants: só identificadores.</summary>
-    Task<IReadOnlyList<Guid>> ListTenantsWithDueAsync(DateTimeOffset now, int take, CancellationToken cancellationToken);
+    /// <param name="exclude">R5-04: tenants que o executor acabou de ver SUSPENSOS (não reivindica nada deles): ficam fora da lista por um tempo curto, para não ocuparem os primeiros lugares e esconderem os tenants que operam.</param>
+    Task<IReadOnlyList<Guid>> ListTenantsWithDueAsync(DateTimeOffset now, int take, CancellationToken cancellationToken, IReadOnlyCollection<Guid>? exclude = null);
 
     /// <summary>Reivindica até <paramref name="take"/> instâncias devidas do tenant do contexto (lease com token, revisão otimista). Devolve só os identificadores.</summary>
     Task<IReadOnlyList<Guid>> ClaimDueAsync(string owner, TimeSpan leaseFor, DateTimeOffset now, int take, CancellationToken cancellationToken);

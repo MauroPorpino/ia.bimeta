@@ -1,4 +1,4 @@
-﻿using IaBimeta.Agents.Domain;
+using IaBimeta.Agents.Domain;
 using IaBimeta.Conversations.Contracts;
 using IaBimeta.Conversations.Contracts.Queries;
 using IaBimeta.SharedKernel;
@@ -19,12 +19,14 @@ public sealed class TurnScheduler
     private readonly ITenantOperationGate? _gate;
     private readonly ITenantAiGate? _aiGate;
     private readonly IConversationQueries _conversations;
+    private readonly IStructureOperationGate? _structureGate;
 
     /// <summary>Quantas mensagens recentes o Agents lê para achar a entrada pendente (o máximo da consulta de histórico). Se a pendente não estiver nelas, o estímulo original não é determinável e nenhum turno nasce.</summary>
     private const int PendingInboundWindow = 100;
 
-    public TurnScheduler(IAiTurnStore store, IRequestContextAccessor context, AgentsOptions options, TimeProvider clock, IConversationQueries conversations, ITenantOperationGate? operationGate = null, ITenantAiGate? aiGate = null)
+    public TurnScheduler(IAiTurnStore store, IRequestContextAccessor context, AgentsOptions options, TimeProvider clock, IConversationQueries conversations, ITenantOperationGate? operationGate = null, ITenantAiGate? aiGate = null, IStructureOperationGate? structureGate = null)
     {
+        _structureGate = structureGate;
         _conversations = conversations;
         _gate = operationGate;
         _aiGate = aiGate;
@@ -48,7 +50,7 @@ public sealed class TurnScheduler
         // Empresa suspensa: a mensagem do cliente já está preservada no Conversations; nenhum turno de IA nasce (e a reativação não a reprocessa: ela é anterior à reativação). P1-03: e o estímulo ANTERIOR à última
         // reativação (a entrega atrasada de um evento da suspensão) também não abre turno. Etapa 05: o mesmo vale para a última reativação da IA (DESATIVADA, a mensagem ainda abre o turno, que o executor
         // encaminha ao atendente sem chamar o modelo). Só uma mensagem NOVA, recebida depois do corte, aciona a IA.
-        if (await IsBlockedByCutoffAsync(tenant, receivedAt, cancellationToken))
+        if (await IsBlockedByCutoffAsync(tenant, receivedAt, cancellationToken) || await IsBlockedByStructureAsync(tenant, sessionId, receivedAt, cancellationToken))
         {
             return;
         }
@@ -94,7 +96,7 @@ public sealed class TurnScheduler
             // P1-01 remanescente: a devolução ao agente NÃO é um estímulo novo. O turno nasce só se há entrada pendente EFETIVA do cliente e ela é elegível (recebida depois dos cortes), e carrega o instante ORIGINAL
             // dela (ReceivedAt persistido), nunca o da devolução. Sem pendente elegível (ou sem como determinar), nenhum turno de IA: a mensagem fica preservada para o atendimento humano.
             var pendente = await FindPendingInboundAsync(sessionId, cancellationToken);
-            if (pendente is not { } recebida || await IsBlockedByCutoffAsync(tenant, recebida, cancellationToken))
+            if (pendente is not { } recebida || await IsBlockedByCutoffAsync(tenant, recebida, cancellationToken) || await IsBlockedByStructureAsync(tenant, sessionId, recebida, cancellationToken))
             {
                 return;
             }
@@ -171,7 +173,9 @@ public sealed class TurnScheduler
         }
 
         var pendente = await FindPendingInboundAsync(sessionId, cancellationToken);
-        if (pendente is not { } recebida || await IsBlockedByCutoffAsync(tenant, recebida, cancellationToken))
+        // E06-07: a estrutura da sessão também decide AQUI, antes de criar o turno: estrutura inativa, ou entrada anterior à última reativação dela, não gera turno algum (nem um turno que o executor cancelaria em seguida e o
+        // reconciliador recriaria a cada ciclo). A mensagem NÃO é marcada como respondida: fica preservada para o atendimento humano e só uma mensagem NOVA aciona a IA.
+        if (pendente is not { } recebida || await IsBlockedByCutoffAsync(tenant, recebida, cancellationToken) || await IsBlockedByStructureAsync(tenant, sessionId, recebida, cancellationToken))
         {
             return false;
         }
@@ -197,9 +201,30 @@ public sealed class TurnScheduler
 
         var recentes = await _conversations.GetHistoryAsync(new GetHistoryQuery(sessionId, PendingInboundWindow, null, HistoryOrder.NewestFirst), cancellationToken);
         var pendente = recentes?.Items
-            .Where(m => m.Direction == MessageDirection.Inbound && m.InboundSeq is { } seq && seq > sessao.AnsweredThroughSeq)
+            .Where(m => m.Direction == MessageDirection.Inbound && !m.ReceivedWhileStructureBlocked && m.InboundSeq is { } seq && seq > sessao.AnsweredThroughSeq) // R5-03: a mensagem registrada com o contexto bloqueado nunca é a pendente efetiva
             .MaxBy(m => m.InboundSeq);
         return pendente?.ReceivedAt;
+    }
+
+    /// <summary>
+    /// A estrutura da sessão (organização, unidade, setor) bloqueia o estímulo? Inativa/bloqueada: sim. Ativa: só se o estímulo é anterior à última reativação dela (pertence ao período do bloqueio). Falha fechada: sessão
+    /// não encontrada ou porta indisponível bloqueiam. Sem a porta (módulo isolado), não bloqueia.
+    /// </summary>
+    private async Task<bool> IsBlockedByStructureAsync(TenantId tenant, Guid sessionId, DateTimeOffset receivedAt, CancellationToken cancellationToken)
+    {
+        if (_structureGate is null)
+        {
+            return false;
+        }
+
+        var sessao = await _conversations.GetSessionAsync(sessionId, cancellationToken);
+        if (sessao is null)
+        {
+            return true;
+        }
+
+        var estado = await _structureGate.GetAsync(tenant, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId, cancellationToken);
+        return !estado.IsOperational || (estado.OperationalSince is { } corte && receivedAt < corte);
     }
 
     /// <summary>

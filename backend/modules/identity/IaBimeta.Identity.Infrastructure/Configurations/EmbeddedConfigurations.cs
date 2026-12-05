@@ -202,6 +202,7 @@ internal sealed class PendingAuditConfiguration : IEntityTypeConfiguration<Pendi
         builder.Property(a => a.Attempts).HasColumnName("attempts").HasDefaultValue(0);
         builder.Property(a => a.NextAttemptAt).HasColumnName("next_attempt_at");
         builder.Property(a => a.LastError).HasColumnName("last_error").HasMaxLength(PendingAudit.LastErrorMaxLength);
+        builder.Property(a => a.Reason).HasColumnName("reason").HasMaxLength(PendingAudit.ReasonMaxLength);
 
         // A entrega lê as mais antigas primeiro.
         builder.HasIndex(a => new { a.TenantId, a.CreatedAt, a.Id }).HasDatabaseName("ix_audit_outbox_tenant_id_created_at_id");

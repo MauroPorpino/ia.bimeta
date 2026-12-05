@@ -37,6 +37,44 @@ internal sealed class ConversationStore : IConversationStore
     public async Task<IConversationUnitOfWork> BeginAsync(CancellationToken cancellationToken) =>
         await ConversationUnitOfWork.StartAsync(_db, _clock, _publisher, _outbox, cancellationToken);
 
+    private static readonly System.Text.RegularExpressions.Regex SnapshotTexto = new(@"^[0-9]+:[0-9]+:([0-9]+(,[0-9]+)*)?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public async Task<IReadOnlyList<TransferOrigin>> ListTransferOriginsSinceAsync(Guid sessionId, string? receiptSnapshot, DateTimeOffset since, CancellationToken cancellationToken)
+    {
+        // O texto vem de um evento durável (entrada NÃO confiável): forma inválida não chega ao SQL e vale o instante.
+        if (receiptSnapshot is null || !SnapshotTexto.IsMatch(receiptSnapshot))
+        {
+            return await _db.Transfers.AsNoTracking()
+                .Where(t => t.SessionId == sessionId && t.TransferredAt >= since)
+                .Select(t => new TransferOrigin(t.FromBusinessUnitId, t.FromDepartmentId))
+                .ToListAsync(cancellationToken);
+        }
+
+        // A transferência é "depois da recepção" se a transação que a gravou NÃO estava confirmada no snapshot. O xid de 32 bits da linha (xmin) vira xid8 pela época do xmax atual (a linha nunca é do futuro). Snapshot de outro cluster
+        // (xmax maior que o atual): vale o instante.
+        return await _db.Database.SqlQuery<TransferOrigin>($@"
+            WITH k AS (
+                SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS cur,
+                       (pg_snapshot_xmax({receiptSnapshot}::pg_snapshot) <= pg_snapshot_xmax(pg_current_snapshot())) AS ok)
+            SELECT t.from_business_unit_id AS ""BusinessUnitId"", t.from_department_id AS ""DepartmentId""
+            FROM conversations.session_transfers t CROSS JOIN k
+            WHERE t.session_id = {sessionId}
+              AND CASE WHEN k.ok
+                       THEN NOT pg_visible_in_snapshot((k.cur - (k.cur % 4294967296) - CASE WHEN t.xmin::text::bigint > k.cur % 4294967296 THEN 4294967296 ELSE 0 END + t.xmin::text::bigint)::text::xid8, {receiptSnapshot}::pg_snapshot)
+                       ELSE t.transferred_at >= {since} END").ToListAsync(cancellationToken);
+    }
+
+    public async Task<(Guid SessionId, Guid OrganizationId, Guid? BusinessUnitId, Guid? DepartmentId)?> FindOpenSessionLocationAsync(ChannelInstanceId channelInstanceId, string contactReference, CancellationToken cancellationToken)
+    {
+        var linha = await (
+            from s in _db.Sessions.AsNoTracking()
+            join c in _db.Contacts.AsNoTracking() on s.ContactId equals c.Id
+            where c.ChannelInstanceId == channelInstanceId && c.ExternalRef == contactReference && s.Status == SessionStatus.Open && s.ThreadKey == null
+            select new { s.Id, s.OrganizationId, s.BusinessUnitId, s.DepartmentId })
+            .FirstOrDefaultAsync(cancellationToken);
+        return linha is null ? null : (linha.Id, linha.OrganizationId, linha.BusinessUnitId, linha.DepartmentId);
+    }
+
     public async Task<SessionRow?> FindSessionAsync(Guid sessionId, CancellationToken cancellationToken)
     {
         var linha = await (
@@ -78,6 +116,12 @@ internal sealed class ConversationStore : IConversationStore
         {
             var ids = organizacoes.ToList();
             sessoes = sessoes.Where(s => ids.Contains(s.OrganizationId));
+        }
+
+        if (filter.Scope is { } escopo)
+        {
+            // A abrangência estrutural entra ANTES da ordenação e do corte da página (E06-01): cursor e página nunca trazem nem escondem linhas por filtro posterior.
+            sessoes = escopo.Apply(sessoes, s => s.OrganizationId, s => s.BusinessUnitId, s => s.DepartmentId);
         }
 
         if (filter.Status is { } estado)
@@ -266,6 +310,18 @@ internal sealed class ConversationUnitOfWork : IConversationUnitOfWork
             .SingleAsync(cancellationToken);
     }
 
+    public async Task LockStructureSharedAsync(CancellationToken cancellationToken)
+    {
+        var chave = IaBimeta.SharedKernel.StructureLock.KeyFor(_db.CurrentTenantValue);
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock_shared(hashtextextended({chave}, 0))", cancellationToken);
+    }
+
+    public async Task LockSessionLocationExclusiveAsync(Guid sessionId, CancellationToken cancellationToken)
+    {
+        var chave = IaBimeta.SharedKernel.SessionLocationLock.KeyFor(_db.CurrentTenantValue, sessionId);
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({chave}, 0))", cancellationToken);
+    }
+
     public async Task<ServiceSession?> LockSessionAsync(Guid sessionId, CancellationToken cancellationToken)
     {
         var tenant = _db.CurrentTenantValue;
@@ -381,7 +437,7 @@ internal sealed class ConversationUnitOfWork : IConversationUnitOfWork
         _db.Messages.AsNoTracking().AnyAsync(m => m.SessionId == sessionId && m.Direction == MessageDirection.Inbound && m.MessageSeq > messageSeq, cancellationToken);
 
     public Task<bool> LastInboundIsOptOutCommandAsync(Guid sessionId, long lastInboundSeq, CancellationToken cancellationToken) =>
-        _db.Messages.AsNoTracking().AnyAsync(m => m.SessionId == sessionId && m.Direction == MessageDirection.Inbound && m.InboundSeq == lastInboundSeq && m.IsOptOutCommand, cancellationToken);
+        _db.Messages.AsNoTracking().AnyAsync(m => m.SessionId == sessionId && m.Direction == MessageDirection.Inbound && m.InboundSeq == lastInboundSeq && (m.IsOptOutCommand || m.ReceivedWhileStructureBlocked), cancellationToken);
 
     public async Task LockConsentPhoneAsync(Guid organizationId, string phone, CancellationToken cancellationToken)
     {

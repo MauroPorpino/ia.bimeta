@@ -322,7 +322,7 @@ public sealed class PasswordService
     /// </summary>
     /// <exception cref="IdentityResourceNotFoundException">A organização ou o usuário não existem ou não são visíveis.</exception>
     /// <exception cref="AccessDeniedException">Falta a permissão de gerir usuários, ou o alvo tem acesso ao tenant inteiro e quem pede não.</exception>
-    public async Task<int> RevokeUserSessionsAsync(Guid organizationId, Guid userId, CancellationToken cancellationToken = default)
+    public async Task<int> RevokeUserSessionsAsync(Guid organizationId, Guid userId, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
         var contexto = _context.GetRequired();
         await RequireVisibleOrganizationAsync(contexto, organizationId, cancellationToken);
@@ -338,7 +338,13 @@ public sealed class PasswordService
 
         _ = await _admin.RequireAdministrableAsync(contexto, userId, Permission.UserManage, "identity.session.revoke-all", cancellationToken);
 
-        var revogadas = await _store.RevokeSessionsAsync(contexto.TenantId, userId, null, _clock.GetUtcNow(), cancellationToken);
+        // H06-UI-09: a revogação e o registro da confirmação na MESMA transação (e sob a trava do tenant): ou os dois, ou nenhum.
+        var revogadas = await _admin.RunExclusiveAsync(async ct =>
+        {
+            var total = await _store.RevokeSessionsAsync(contexto.TenantId, userId, null, _clock.GetUtcNow(), ct);
+            await _admin.StoreConfirmationAsync(contexto, sensitive, userId, ct);
+            return total;
+        }, cancellationToken);
         await _audit.WriteAsync(new AuditEntry("identity.session.revoke-all", "user", userId.ToString(), AuditOutcome.Success), cancellationToken);
         return revogadas;
     }

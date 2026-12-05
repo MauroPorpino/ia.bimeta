@@ -25,7 +25,8 @@ internal sealed class DepartmentRepository : IDepartmentRepository
         {
             await _db.SaveChangesAsync(cancellationToken);
         }
-        catch (DbUpdateException ex) when (PostgresErrors.IsUniqueViolation(ex, DepartmentConfiguration.UniqueNameIndex))
+        catch (DbUpdateException ex) when (PostgresErrors.IsUniqueViolation(ex, DepartmentConfiguration.UniqueNameIndex)
+            || PostgresErrors.IsUniqueViolation(ex, DepartmentConfiguration.UniqueOrganizationNameIndex))
         {
             _db.Entry(department).State = EntityState.Detached;
             throw new DuplicateDepartmentNameException(department.Name);

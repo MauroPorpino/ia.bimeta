@@ -50,6 +50,8 @@ export interface CurrentUser {
   preferredLocale: string | null;
   /** As permissões EFETIVAS da sessão (organizationId nulo = escopo do tenant, vale para qualquer organização). Ausente em servidor antigo. */
   permissions?: EffectivePermission[];
+  /** H06-UI-02: organizações em que a abrangência é parcial (vínculos com unidades ou setores). Só apresentação; ausente em servidor antigo. */
+  restrictedOrganizationIds?: string[];
 }
 
 export interface EffectivePermission {
@@ -144,6 +146,183 @@ export interface AdmissionResult extends IssuedToken {
   user: UserListItem;
 }
 
+// ---------------------------------------------------------------- Estrutura empresarial (Etapa 06)
+
+export type UnitKind = 'Unspecified' | 'Headquarters' | 'Branch' | 'Store' | 'Office' | 'DistributionCenter' | 'Factory' | 'Other';
+export type DepartmentCoverage = 'Own' | 'Selected' | 'AllOrganization' | 'AllTenant';
+
+/** Uma organização com os dados cadastrais completos (o `OrganizationSummary` é o subconjunto id/nome). */
+export interface OrganizationResponse extends OrganizationSummary {
+  legalName?: string | null;
+  tradeName?: string | null;
+  taxId?: string | null;
+  country?: string | null;
+  timeZone?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  address?: string | null;
+  /** Situação cadastral. */
+  isActive?: boolean;
+  /** Situação operacional: uma ativa pode estar bloqueada por estrutura superior inativa. */
+  isOperational?: boolean;
+  statusChangedAt?: string | null;
+  /** Avisos informativos (CNPJ duplicado): nunca bloqueiam. */
+  warnings?: string[];
+}
+
+export interface OrganizationRequest {
+  name: string;
+  legalName?: string | null;
+  tradeName?: string | null;
+  taxId?: string | null;
+  country?: string | null;
+  timeZone?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  address?: string | null;
+}
+
+export interface BusinessUnitResponse {
+  id: string;
+  organizationId: string;
+  name: string;
+  kind: UnitKind;
+  createdAt?: string;
+  taxId?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  timeZone?: string | null;
+  effectiveTimeZone?: string | null;
+  isActive: boolean;
+  isOperational: boolean;
+  statusChangedAt?: string | null;
+  warnings?: string[];
+}
+
+export interface BusinessUnitRequest {
+  name: string;
+  kind?: UnitKind | null;
+  taxId?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  timeZone?: string | null;
+}
+
+export interface CoverageTarget {
+  organizationId: string;
+  businessUnitId?: string | null;
+}
+
+export interface DepartmentResponse {
+  id: string;
+  /** Nulo: setor direto na organização. */
+  businessUnitId: string | null;
+  name: string;
+  createdAt?: string;
+  organizationId: string;
+  description?: string | null;
+  coverage: DepartmentCoverage;
+  isActive: boolean;
+  isOperational: boolean;
+  statusChangedAt?: string | null;
+  covered?: CoverageTarget[];
+}
+
+export interface DepartmentRequest {
+  name: string;
+  description?: string | null;
+}
+
+export interface CoverageRequest {
+  mode: DepartmentCoverage;
+  targets: CoverageTarget[];
+}
+
+export interface StructureStatusRequest {
+  active: boolean;
+  reason: string;
+  confirmed: boolean;
+}
+
+export interface StructureChange {
+  id: string;
+  kind: string;
+  structureId: string;
+  action: string;
+  previous?: string | null;
+  next?: string | null;
+  reason?: string | null;
+  actorUserId?: string | null;
+  occurredAt: string;
+}
+
+export interface ListStructureParams {
+  search?: string;
+  /** Ausente = todas as situações. */
+  active?: boolean;
+}
+
+export interface ListDepartmentsParams extends ListStructureParams {
+  organizationId?: string;
+  businessUnitId?: string;
+  directOnly?: boolean;
+}
+
+export interface StructureLink {
+  id: string;
+  userId: string;
+  organizationId: string;
+  businessUnitId: string | null;
+  departmentId: string | null;
+  createdAt?: string;
+}
+
+export interface StructureLinkRequest {
+  organizationId: string;
+  businessUnitId?: string | null;
+  departmentId?: string | null;
+}
+
+export type MappedStructureKind = 'Organization' | 'BusinessUnit' | 'Department';
+
+export interface EmbeddedConnection {
+  id: string;
+  organizationId?: string | null;
+  name: string;
+  status?: string;
+}
+
+export interface StructureMapping {
+  id: string;
+  connectionId: string;
+  kind: MappedStructureKind;
+  /** TEXTO: zeros à esquerda e espaços internos são preservados; nunca é número. */
+  externalCode: string;
+  organizationId: string;
+  businessUnitId: string | null;
+  departmentId: string | null;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StructureMappingRequest {
+  kind: MappedStructureKind;
+  externalCode: string;
+  organizationId?: string | null;
+  businessUnitId?: string | null;
+  departmentId?: string | null;
+}
+
+export interface StructureMappingResolution {
+  found: boolean;
+  mapping: StructureMapping | null;
+  operational: boolean;
+  blockedBy: string | null;
+}
+
 // ---------------------------------------------------------------- Erros (ProblemDetails)
 
 /** Corpo de erro da API (RFC 9457). `code` é a extensão de 409/422 (409: AlreadyAssigned, OperationInProgress, ItemClosed...; 422: ContactCenterRule). */
@@ -204,6 +383,8 @@ export interface QueueItem {
   /** Mensagens de saída com falha definitiva de envio desde a última resposta do atendente (sinal da fila; 0 = nenhuma). */
   deliveryFailures: number;
   lastDeliveryFailureAt: string | null;
+  /** Só apresentação (H06-UI-05): na leitura do item, se quem pede é atendente da fila (único caso em que assumir é aceito). Ausente/nulo = desconhecido; o backend recusa de qualquer forma. */
+  canClaim?: boolean | null;
 }
 
 export type OperationOutcome = 'Completed' | 'AlreadyApplied' | 'Pending' | 'SessionEnded';

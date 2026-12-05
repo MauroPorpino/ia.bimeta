@@ -80,7 +80,11 @@ public sealed class InboundProviderMessageHandler : EventHandlerBase<ProviderMes
                 ChannelDefaultLocale: rota.DefaultLocale,
                 InitialHandlingMode: HandlingMode.AiAutonomous,
                 ChannelData: dados,
-                Attachment: anexo),
+                Attachment: anexo,
+                // R6-01: o instante em que o RECEIVER aceitou a mensagem (carimbado sob a trava estrutural; a linha do Inbox sempre o teve, inclusive as antigas) e a marca de que chegou durante uma alteração de estrutura. O
+                // Conversations decide a admissão por eles, nunca pelo instante em que o Inbox é processado.
+                ReceivedAt: envelope.OccurredAt,
+                ReceiptSnapshot: payload.ReceiptSnapshot),
             cancellationToken);
 
         if (anexo is not null)

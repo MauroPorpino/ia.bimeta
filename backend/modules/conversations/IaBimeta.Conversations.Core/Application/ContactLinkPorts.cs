@@ -14,7 +14,7 @@ public interface IContactLinkStore
 }
 
 /// <summary>A sessão de atendimento como o vínculo a enxerga: só a organização e o contato.</summary>
-public sealed record LinkSessionInfo(Guid OrganizationId, Guid ContactId);
+public sealed record LinkSessionInfo(Guid OrganizationId, Guid ContactId, Guid? BusinessUnitId = null, Guid? DepartmentId = null);
 
 public interface IContactLinkUnitOfWork : IAsyncDisposable
 {
@@ -32,6 +32,18 @@ public interface IContactLinkUnitOfWork : IAsyncDisposable
     /// o cálculo de "compartilhado" nunca vê meia operação.
     /// </summary>
     Task LockAsync(Guid connectionId, string customerRef, IReadOnlyCollection<Guid> contactIds, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// DE-E06-023: toma, até o fim da transação, a trava estrutural do tenant em modo COMPARTILHADO (a desativação de estrutura e a alteração de abrangência a tomam em modo exclusivo, ver <see cref="IaBimeta.SharedKernel.StructureLock"/>).
+    /// Chame ANTES de ler o gate e antes das travas do vínculo; quem a toma em modo exclusivo nunca espera as travas do vínculo, então não há ciclo de espera.
+    /// </summary>
+    Task LockStructureSharedAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// R5-01: toma, até o fim da transação, a trava de LOCALIZAÇÃO da sessão em modo COMPARTILHADO (ver <see cref="IaBimeta.SharedKernel.SessionLocationLock"/>), DEPOIS da estrutural. Só depois dela a localização da sessão é lida: uma transferência
+    /// concorrente (modo exclusivo) já confirmou, e a leitura a vê, ou espera esta operação confirmar.
+    /// </summary>
+    Task LockSessionLocationSharedAsync(Guid sessionId, CancellationToken cancellationToken);
 
     /// <summary>Os vínculos ATIVOS do cliente nesta conexão (rastreados para alteração).</summary>
     Task<IReadOnlyList<ContactExternalLink>> ListActiveByCustomerAsync(Guid connectionId, string customerRef, CancellationToken cancellationToken);

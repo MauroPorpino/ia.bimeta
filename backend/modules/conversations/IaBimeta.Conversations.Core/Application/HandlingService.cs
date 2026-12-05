@@ -25,6 +25,7 @@ public sealed class HandlingService : IHandlingCommands
     private readonly IDepartmentDirectory _departments;
     private readonly IChannelUnitAuthorization _channelUnits;
     private readonly OutboundAttachmentWriter _outboundFiles;
+    private readonly IStructureOperationGate? _structureGate;
 
     public HandlingService(
         IConversationStore store,
@@ -34,7 +35,8 @@ public sealed class HandlingService : IHandlingCommands
         IBusinessUnitDirectory units,
         IDepartmentDirectory departments,
         IChannelUnitAuthorization channelUnits,
-        OutboundAttachmentWriter outboundFiles)
+        OutboundAttachmentWriter outboundFiles,
+        IStructureOperationGate? structureGate = null)
     {
         _store = store;
         _context = context;
@@ -44,6 +46,7 @@ public sealed class HandlingService : IHandlingCommands
         _departments = departments;
         _channelUnits = channelUnits;
         _outboundFiles = outboundFiles;
+        _structureGate = structureGate;
     }
 
     public async Task<TransitionResult> TransitionHandlingModeAsync(TransitionHandlingModeCommand command, CancellationToken cancellationToken = default)
@@ -58,12 +61,12 @@ public sealed class HandlingService : IHandlingCommands
 
         await using var trabalho = await _store.BeginAsync(cancellationToken);
         var sessao = await trabalho.LockSessionAsync(command.SessionId, cancellationToken);
-        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             return new TransitionResult(TransitionOutcome.SessionNotFound, null);
         }
 
-        contexto.Require(Permission.ConversationManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
         // A cerca de quem executa vale ANTES de qualquer outra regra, dentro da trava da sessão: quem perdeu a exclusividade (outro
         // executor, com token maior, assumiu) não aplica nem repete nada, mesmo lendo o estado atual da sessão.
@@ -90,6 +93,16 @@ public sealed class HandlingService : IHandlingCommands
             && !sessao.IsInHandlingState(condicao.Mode, condicao.ResponderRef, condicao.HandlingPeriod, condicao.PlacementEpoch))
         {
             return new TransitionResult(TransitionOutcome.HandlingChanged, sessao.StateVersion);
+        }
+
+        // R4-01: PONTO DE EFETIVAÇÃO de toda mudança de modo ou responsável (entrar na fila, assumir, atribuir, liberar, devolver à IA, transferir sem mudar de unidade). Depois da idempotência, da cerca e da condição, sob a trava da sessão: a trava
+        // estrutural compartilhada e o gate (R4-02: abrangência incluída) DEPOIS dela, na mesma transação da gravação; a operação nova num contexto inativo ou fora da abrangência é recusada, e a que NASCEU antes da última reativação do contexto
+        // (IntentStartedAt) nunca é efetivada automaticamente. Isenta: o comando que já encontra a sessão no estado pedido (reconhecimento do efeito já efetivado) e a sessão encerrada.
+        if (sessao.IsOpen
+            && !(sessao.HandlingMode == command.To && sessao.ResponderRef == command.ResponderRef)
+            && !await StructureAllowsAsync(trabalho, contexto, sessao, command.IntentStartedAt, cancellationToken))
+        {
+            return new TransitionResult(TransitionOutcome.StructureNotOperational, sessao.StateVersion);
         }
 
         var de = sessao.HandlingMode;
@@ -132,6 +145,23 @@ public sealed class HandlingService : IHandlingCommands
         return new TransitionResult(TransitionOutcome.Applied, sessao.StateVersion, sessao.LastMessageSeq, sessao.HandlingPeriod);
     }
 
+    /// <summary>
+    /// R4-01: a decisão estrutural de uma operação NOVA de atendimento sobre a sessão travada. Toma a trava estrutural compartilhada (a desativação a toma em modo exclusivo) e lê o gate DEPOIS dela, na mesma transação da gravação: sem janela entre
+    /// a leitura e o commit. Falso se o contexto (organização, unidade, setor, abrangência) não opera, ou se a operação nasceu antes do corte de operação do contexto (<paramref name="intentStartedAt"/> &lt; <c>OperationalSince</c>). Sem gate
+    /// (módulo isolado), permite. A ordem de aquisição é a existente: sessão → estrutura.
+    /// </summary>
+    private async Task<bool> StructureAllowsAsync(IConversationUnitOfWork trabalho, RequestContext contexto, ServiceSession sessao, DateTimeOffset? intentStartedAt, CancellationToken cancellationToken)
+    {
+        if (_structureGate is null)
+        {
+            return true;
+        }
+
+        await trabalho.LockStructureSharedAsync(cancellationToken);
+        var estado = await _structureGate.GetAsync(contexto.TenantId, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId, cancellationToken);
+        return estado.IsOperational && !(intentStartedAt is { } nascida && estado.OperationalSince is { } corte && nascida < corte);
+    }
+
     // A cerca só é guardada junto de uma gravação que será confirmada.
     private static void AdvanceFence(ServiceSession sessao, long? token)
     {
@@ -153,12 +183,12 @@ public sealed class HandlingService : IHandlingCommands
         await using (var trabalho = await _store.BeginAsync(cancellationToken))
         {
             var sessao = await trabalho.LockSessionAsync(command.SessionId, cancellationToken);
-            if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+            if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
             {
                 return new FenceHandlingResult(FenceOutcome.SessionNotFound, null);
             }
 
-            contexto.Require(Permission.ConversationManage, sessao.OrganizationId);
+            contexto.Require(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
             if (!sessao.TryAdvanceFence(command.FenceToken))
             {
@@ -184,12 +214,12 @@ public sealed class HandlingService : IHandlingCommands
 
         await using var trabalho = await _store.BeginAsync(cancellationToken);
         var sessao = await trabalho.LockSessionAsync(command.SessionId, cancellationToken);
-        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             return new SetLocaleResult(SetLocaleOutcome.SessionNotFound, null, null, null);
         }
 
-        contexto.Require(Permission.ConversationManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
         var conversa = await trabalho.FindSessionConversationAsync(sessao, cancellationToken)
             ?? throw new InvalidOperationException("A sessão não tem conversa.");
@@ -243,12 +273,12 @@ public sealed class HandlingService : IHandlingCommands
         // O contato é alcançado pela sessão, e a organização da sessão decide a permissão: não há acesso a contato por id.
         await using var trabalho = await _store.BeginAsync(cancellationToken);
         var sessao = await trabalho.LockSessionAsync(command.SessionId, cancellationToken);
-        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             return new SetContactLocaleResult(SetContactLocaleOutcome.SessionNotFound);
         }
 
-        contexto.Require(Permission.ConversationManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
         var contato = await trabalho.FindContactAsync(sessao.ContactId, cancellationToken)
             ?? throw new InvalidOperationException("A sessão não tem contato.");
@@ -278,13 +308,13 @@ public sealed class HandlingService : IHandlingCommands
 
         await using var trabalho = await _store.BeginAsync(cancellationToken);
         var sessao = await trabalho.LockSessionAsync(command.SessionId, cancellationToken);
-        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             return new TransferSessionResult(TransferOutcome.SessionNotFound, null);
         }
 
         // Autorização explícita: encaminhar a conversa é gerir a conversa na organização dela.
-        contexto.Require(Permission.ConversationManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
         // A cerca de quem executa vale antes de qualquer outra regra (ver TransitionHandlingModeAsync).
         if (command.FenceToken is { } cerca && (cerca <= 0 || sessao.IsFencedOut(cerca)))
@@ -331,6 +361,38 @@ public sealed class HandlingService : IHandlingCommands
                 && await _departments.FindBusinessUnitIdAsync(setor, cancellationToken) != command.TargetBusinessUnitId))
         {
             return new TransferSessionResult(TransferOutcome.TargetNotAllowed, sessao.StateVersion);
+        }
+
+        // Etapa 06 (E06-05, BL-39). PONTO DE LINEARIZAÇÃO da transferência: a trava estrutural do tenant em modo COMPARTILHADO, tomada AQUI (depois da trava da sessão, nesta ordem fixa) e mantida até o commit desta transação, e a leitura
+        // do gate DEPOIS dela. A desativação de estrutura toma a mesma trava em modo exclusivo: se ela confirmou antes, esta leitura já vê o destino inativo e a transferência é recusada; se esta transferência tomou a trava primeiro, a
+        // desativação espera o commit (a transferência foi admitida antes da desativação). Não há janela entre a leitura e o commit. Nada muda na sessão nem no histórico quando recusa. Falha fechada (estrutura inexistente ou incoerente).
+        if (_structureGate is not null)
+        {
+            await trabalho.LockStructureSharedAsync(cancellationToken);
+
+            // R5-01: a localização desta sessão só muda sob a trava de localização EXCLUSIVA (depois da estrutural compartilhada, ordem fixa): prioridade e vínculo manual, que a leem sob a mesma trava compartilhada, não veem localização
+            // intermediária nem autorizam por uma que a transferência já mudou.
+            await trabalho.LockSessionLocationExclusiveAsync(sessao.Id, cancellationToken);
+
+            // R4-01: o contexto de ORIGEM também precisa operar (e a operação não pode ter nascido antes do último corte dele): transferir não é um modo de contornar a inativação (ou a perda de abrangência) de onde a conversa está.
+            var origem = await _structureGate.GetAsync(contexto.TenantId, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId, cancellationToken);
+            if (!origem.IsOperational || (command.IntentStartedAt is { } nascida && origem.OperationalSince is { } corteOrigem && nascida < corteOrigem))
+            {
+                return new TransferSessionResult(TransferOutcome.StructureNotOperational, sessao.StateVersion);
+            }
+
+            var destino =await _structureGate.GetAsync(contexto.TenantId, sessao.OrganizationId, command.TargetBusinessUnitId, command.TargetDepartmentId, cancellationToken);
+            if (!destino.IsOperational)
+            {
+                return new TransferSessionResult(TransferOutcome.TargetNotAllowed, sessao.StateVersion);
+            }
+
+            // R5-02: o corte do DESTINO vale como o da origem. Uma intenção nascida antes da última reativação ou do último retorno da abrangência do destino pertence ao período em que o destino não atendia (mesmo que nenhum Worker tenha
+            // observado o intervalo) e NÃO é efetivada: recusa sem tocar na localização, na fila ou no histórico. O reconhecimento de efeito já concluído (sessão já no destino, transferência já registrada) saiu mais acima, sem passar por aqui.
+            if (command.IntentStartedAt is { } nascidaNoDestino && destino.OperationalSince is { } corteDestino && nascidaNoDestino < corteDestino)
+            {
+                return new TransferSessionResult(TransferOutcome.StructureNotOperational, sessao.StateVersion);
+            }
         }
 
         // A lista de unidades autorizadas do número é do Channels e vale também aqui, nas transferências posteriores ao roteamento
@@ -384,12 +446,12 @@ public sealed class HandlingService : IHandlingCommands
 
         await using var trabalho = await _store.BeginAsync(cancellationToken);
         var sessao = await trabalho.LockSessionAsync(command.SessionId, cancellationToken);
-        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             return new CloseSessionResult(false, false, null);
         }
 
-        contexto.Require(Permission.ConversationManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
         var agora = _clock.GetUtcNow();
         if (!sessao.Close(agora))
@@ -432,6 +494,14 @@ public sealed class HandlingService : IHandlingCommands
             if (arquivo.Content is null || !string.IsNullOrWhiteSpace(conteudo.Text) || conteudo.ChannelData is not null)
             {
                 return new RegisterHumanReplyResult(RegisterHumanReplyOutcome.ContentRejected, RejectionCode: "invalid-shape");
+            }
+
+            // R4-06: VERIFICAÇÃO PRÉVIA (sem trava, só para não gastar a inspeção): contexto estrutural já inativo ou sem abrangência recusa ANTES de o conteúdo chegar ao verificador (ClamAV). A verificação FINAL e vinculante continua sendo a da
+            // transação, sob a trava estrutural compartilhada, depois da triagem (a inativação durante a inspeção é recusada ali). A trava NÃO é mantida durante a inspeção, que pode demorar.
+            if (_structureGate is not null && await _store.FindSessionAsync(command.SessionId, cancellationToken) is { } previa
+                && !(await _structureGate.GetAsync(contexto.TenantId, previa.Session.OrganizationId, previa.Session.BusinessUnitId, previa.Session.DepartmentId, cancellationToken)).IsOperational)
+            {
+                return new RegisterHumanReplyResult(RegisterHumanReplyOutcome.StructureNotOperational);
             }
 
             // O tipo real, o tamanho, o nome, a legenda e a varredura, ANTES de abrir a transação e de guardar qualquer coisa: o arquivo que não passa nunca chega ao armazenamento.
@@ -493,6 +563,19 @@ public sealed class HandlingService : IHandlingCommands
         if (sessao.StateVersion != command.ExpectedStateVersion)
         {
             return new RegisterHumanReplyResult(RegisterHumanReplyOutcome.StaleState);
+        }
+
+        // DE-E06-020. PONTO DE LINEARIZAÇÃO da resposta oficial do atendente (mesmo padrão da transferência): a trava estrutural do tenant em modo COMPARTILHADO, tomada AQUI (depois da trava da sessão, nesta ordem fixa) e mantida até o
+        // commit, e o gate lido DEPOIS dela. A desativação toma a mesma trava em modo exclusivo: se ela confirmou antes, a leitura vê o contexto inativo e nada é gravado (nem a mensagem, nem a solicitação de envio); se a resposta
+        // tomou a trava primeiro, a desativação espera o commit (a resposta foi admitida antes). Sem janela entre a leitura e o commit. Falha fechada. Mensagens do cliente e histórico não são tocados.
+        if (_structureGate is not null)
+        {
+            await trabalho.LockStructureSharedAsync(cancellationToken);
+            var estado = await _structureGate.GetAsync(contexto.TenantId, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId, cancellationToken);
+            if (!estado.IsOperational)
+            {
+                return new RegisterHumanReplyResult(RegisterHumanReplyOutcome.StructureNotOperational);
+            }
         }
 
         var conversa = await trabalho.FindSessionConversationAsync(sessao, cancellationToken);
@@ -649,6 +732,12 @@ public sealed class HandlingService : IHandlingCommands
             return new CloseSessionDelegatedResult(CloseSessionDelegatedOutcome.StaleState);
         }
 
+        // R4-01: encerrar por atendente é operação NOVA de atendimento (DE-E06-019: nenhum encerramento automático, nenhuma operação humana nova em contexto inativo). Depois da idempotência e das condições, sob a trava da sessão.
+        if (!await StructureAllowsAsync(trabalho, contexto, sessao, null, cancellationToken))
+        {
+            return new CloseSessionDelegatedResult(CloseSessionDelegatedOutcome.StructureNotOperational);
+        }
+
         var agora = _clock.GetUtcNow();
         sessao.AdvanceFence(command.FenceToken);
         sessao.Close(agora);
@@ -683,12 +772,12 @@ public sealed class HandlingService : IHandlingCommands
 
         await using var trabalho = await _store.BeginAsync(cancellationToken);
         if (await trabalho.LockMessageAsync(command.MessageId, cancellationToken) is not var (sessao, original)
-            || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+            || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             return new RequestResendResult(ResendOutcome.MessageNotFound, null);
         }
 
-        if (!contexto.IsAllowed(Permission.ConversationManage, sessao.OrganizationId))
+        if (!contexto.IsAllowed(Permission.ConversationManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             return new RequestResendResult(ResendOutcome.NotAuthorized, null);
         }
@@ -705,6 +794,17 @@ public sealed class HandlingService : IHandlingCommands
         if (!sessao.IsOpen)
         {
             return new RequestResendResult(ResendOutcome.SessionClosed, null);
+        }
+
+        // DE-E06-020: o reenvio é um novo pedido de envio e segue a mesma regra da resposta (trava estrutural compartilhada e gate, na transação da gravação). A retomada manual vale depois da reativação.
+        if (_structureGate is not null)
+        {
+            await trabalho.LockStructureSharedAsync(cancellationToken);
+            var contextoOperacional = await _structureGate.GetAsync(contexto.TenantId, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId, cancellationToken);
+            if (!contextoOperacional.IsOperational)
+            {
+                return new RequestResendResult(ResendOutcome.StructureNotOperational, null);
+            }
         }
 
         // COV-7.4 e 7.5: só falha definitiva. SendUnknown NÃO é falha definitiva e nunca é reenviado sem confirmação segura.

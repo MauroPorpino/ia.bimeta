@@ -24,6 +24,10 @@ public static class ConversationEventTypes
 /// Mensagem do cliente registrada com <c>InboundSeq</c>. Consumido pelo Agents (abre ou estende o turno). A instância de
 /// canal permite carregar a configuração do número (agente, idioma, horário) sem consultar o Conversations.
 /// </summary>
+/// <param name="ReceivedWhileStructureBlocked">
+/// R5-03: verdadeiro se a mensagem foi registrada enquanto o contexto estrutural do atendimento não operava (estado confirmado lido na transação do registro). Agents e Workflows NÃO iniciam turno nem fluxo para ela, mesmo que o
+/// contexto seja restaurado depois: a mensagem fica preservada para o atendente. Falso em eventos anteriores a este campo.
+/// </param>
 /// <param name="IsOptOutCommand">
 /// Verdadeiro SÓ quando a mensagem é um comando de saída CONFIRMADO (PARAR, SAIR ou CANCELAR pela regra determinística do ADR 0041, seção 5): o consentimento já foi revogado na mesma transação e quem responde
 /// automaticamente (Agents e Workflows) NÃO inicia turno nem fluxo para esta mensagem. Falso em toda mensagem ambígua (o processamento é o normal) e em eventos anteriores a este campo.
@@ -37,11 +41,12 @@ public sealed record InboundMessageRegisteredV1(
     ContentState ContentState,
     bool LateArrival,
     IaBimeta.SharedKernel.ChannelInstanceId ChannelInstanceId,
-    bool IsOptOutCommand = false);
+    bool IsOptOutCommand = false,
+    bool ReceivedWhileStructureBlocked = false);
 
-public sealed record MessageContentReadyV1(Guid SessionId, Guid MessageId, long InboundSeq);
+public sealed record MessageContentReadyV1(Guid SessionId, Guid MessageId, long InboundSeq, bool ReceivedWhileStructureBlocked = false);
 
-public sealed record MessageContentFailedV1(Guid SessionId, Guid MessageId, long InboundSeq, string Reason);
+public sealed record MessageContentFailedV1(Guid SessionId, Guid MessageId, long InboundSeq, string Reason, bool ReceivedWhileStructureBlocked = false);
 
 /// <param name="MessageSeq">
 /// A sequência da última mensagem da sessão no instante da transição: quem projeta o fim de um atendimento usa-a como fronteira

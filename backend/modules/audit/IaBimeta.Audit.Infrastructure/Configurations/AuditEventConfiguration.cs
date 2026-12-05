@@ -21,6 +21,7 @@ internal sealed class AuditEventConfiguration : IEntityTypeConfiguration<AuditEv
         builder.Property(e => e.ResourceType).HasColumnName("resource_type").HasMaxLength(AuditEvent.ResourceTypeMaxLength).IsRequired();
         builder.Property(e => e.ResourceId).HasColumnName("resource_id").HasMaxLength(AuditEvent.ResourceIdMaxLength);
         builder.Property(e => e.Outcome).HasColumnName("outcome").HasConversion<short>();
+        builder.Property(e => e.Reason).HasColumnName("reason").HasMaxLength(AuditEvent.ReasonMaxLength);
 
         builder.HasIndex(e => new { e.TenantId, e.OccurredAt }).HasDatabaseName("ix_audit_events_tenant_id_occurred_at");
     }

@@ -1,0 +1,23 @@
+// Empresa SINTETICA para validar a Etapa 06 (estrutura empresarial, vinculos, abrangencia de setores, desativacao e mapeamentos externos).
+// Usada por tools\dev\Novo-TenantDeEstruturaDeDemonstracao.ps1. Nenhum segredo aqui: a senha do administrador vem da variavel de ambiente que o script define so para o processo dele.
+{
+  "tenant": {
+    "slug": "demo-estrutura",
+    "name": "Grupo Demo de Estrutura",
+    "unlimitedUsers": true
+  },
+  "administrator": {
+    "email": "admin@demo-estrutura.local",
+    "displayName": "Marina Administradora Geral",
+    "passwordEnv": "DEMO_ESTRUTURA_SENHA_ADMIN"
+  },
+  "organization": { "name": "Alfa Laboratorios", "unitName": "Matriz" },
+  "queue": { "name": "Atendimento humano" },
+  "ai": {
+    "providerId": "openai",
+    "modelId": "gpt-6-luna",
+    "instructions": "Voce e uma assistente de demonstracao. Responda de forma curta e cordial.",
+    "handoffNotice": "Vou chamar uma pessoa da equipe. Um instante!",
+    "faq": []
+  }
+}

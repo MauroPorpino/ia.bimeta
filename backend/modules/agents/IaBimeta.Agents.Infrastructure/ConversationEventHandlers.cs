@@ -1,4 +1,4 @@
-﻿using IaBimeta.Agents.Application;
+using IaBimeta.Agents.Application;
 using IaBimeta.Conversations.Contracts;
 using IaBimeta.Conversations.Contracts.Events;
 using IaBimeta.Messaging;
@@ -35,11 +35,18 @@ internal static class TurnHandling
     public const string Consumer = "agents.turn-scheduling";
 
     public static async Task<HandlerResult> RunAsync(
-        InboxGate<AgentsDbContext> inbox, EventEnvelope envelope, Guid sessionId, Func<CancellationToken, Task> apply, CancellationToken cancellationToken)
+        InboxGate<AgentsDbContext> inbox, EventEnvelope envelope, Guid sessionId, Func<CancellationToken, Task> apply, CancellationToken cancellationToken, bool skipAutomatic = false)
     {
         if (sessionId == Guid.Empty)
         {
             return HandlerResult.Dead("invalid-session");
+        }
+
+        // R5-03: o evento de uma mensagem registrada com o contexto estrutural BLOQUEADO é consumido sem abrir nem estender turno e sem acionar a política automática do tipo de conteúdo, mesmo que o contexto tenha sido restaurado antes da
+        // entrega. A mensagem fica preservada para o atendimento humano autorizado. A decisão foi tomada na admissão (Conversations), não depende de relógio.
+        if (skipAutomatic)
+        {
+            return HandlerResult.Success;
         }
 
         try
@@ -104,7 +111,7 @@ internal sealed class InboundMessageRegisteredHandler : EventHandlerBase<Inbound
                     await _scheduler.OnInboundMessageAsync(payload.SessionId, envelope.OccurredAt, token);
                 }
             },
-            cancellationToken);
+            cancellationToken, skipAutomatic: payload.ReceivedWhileStructureBlocked);
 }
 
 /// <summary>O conteúdo pendente de uma mensagem ficou pronto (<c>MessageContentReadyV1</c>): o turno que espera é reavaliado já.</summary>
@@ -133,7 +140,7 @@ internal sealed class MessageContentReadyHandler : EventHandlerBase<MessageConte
                     await _scheduler.OnContentChangedAsync(payload.SessionId, token);
                 }
             },
-            cancellationToken);
+            cancellationToken, skipAutomatic: payload.ReceivedWhileStructureBlocked);
 }
 
 /// <summary>O conteúdo pendente de uma mensagem falhou (<c>MessageContentFailedV1</c>): o turno que espera é reavaliado já, e a política do tipo se aplica.</summary>
@@ -162,7 +169,7 @@ internal sealed class MessageContentFailedHandler : EventHandlerBase<MessageCont
                     await _scheduler.OnContentChangedAsync(payload.SessionId, token);
                 }
             },
-            cancellationToken);
+            cancellationToken, skipAutomatic: payload.ReceivedWhileStructureBlocked);
 }
 
 /// <summary>

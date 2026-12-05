@@ -77,7 +77,7 @@ public sealed class ConsentService : IConsentCommands
         }
 
         // ConsentManage sobre a organização da sessão: administrador e gestor. Toda sessão embutida cai aqui (a permissão não faz parte das concedidas ao Embedded).
-        contexto.Require(Permission.ConsentManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConsentManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
         // A recusa de campo vira resultado com o código estável (o atendente corrige o dado), nunca exceção que atravesse o módulo. Nada foi gravado: o descarte da unidade desfaz a transação.
         try
@@ -117,7 +117,7 @@ public sealed class ConsentService : IConsentCommands
             return new OptOutResolveResult(OptOutResolveOutcome.NotFound, null);
         }
 
-        contexto.Require(Permission.ConsentManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConsentManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
 
         // A ocorrência primeiro, o telefone depois (a ordem fixa das travas). A leitura da ocorrência vem DEPOIS da trava: a segunda decisão concorrente a enxerga resolvida.
         await trabalho.LockReviewAsync(messageId, cancellationToken);

@@ -114,8 +114,11 @@ public sealed record QueueItemView(
     int Priority = 0,
     Guid? RoutingRuleId = null,
     int DeliveryFailures = 0,
-    DateTimeOffset? LastDeliveryFailureAt = null)
+    DateTimeOffset? LastDeliveryFailureAt = null,
+    bool? CanClaim = null)
 {
+    // H06-UI-05: SÓ apresentação. Preenchido na leitura de um item (GetAsync): verdadeiro se o solicitante é atendente da fila (único caso em que assumir é aceito). Nulo = desconhecido (listagens, recibos de operações): a interface não deve inferir nada.
+    // Não é autorização: o backend recusa a operação de qualquer forma, e o valor nunca entra em decisão.
     internal static QueueItemView From(QueueItem item) => new(
         item.Id, item.SessionId, item.OrganizationId, item.BusinessUnitId, item.DepartmentId, item.QueueId, item.Status, item.AssignedUserId,
         item.Version, item.EnteredAt, item.AssignedAt, item.ClosedAt, item.CloseReason,

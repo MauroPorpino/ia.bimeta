@@ -104,6 +104,24 @@ public sealed class Message : ITenantOwned
         IsOptOutCommand = true;
     }
 
+    /// <summary>
+    /// R5-03 (quinta auditoria): verdadeiro SÓ para a mensagem do cliente que foi registrada enquanto o contexto estrutural do atendimento (organização, unidade, setor e abrangência) NÃO operava, segundo o estado CONFIRMADO lido na
+    /// transação do registro. Marca de ADMISSÃO, determinística (não depende de relógio): a restauração do contexto, mesmo que confirmada logo depois, NÃO torna a mensagem entrada de processamento automático. A mensagem fica preservada
+    /// e visível ao atendente; a IA e os fluxos não a tratam como entrada (nem pelo evento de registro nem pelo de conteúdo pronto). Nunca muda depois de gravada.
+    /// </summary>
+    public bool ReceivedWhileStructureBlocked { get; private set; }
+
+    /// <summary>Marca a mensagem de entrada ainda NÃO gravada como recebida com a estrutura bloqueada. Só vale antes de gravar (a decisão é da ingestão).</summary>
+    public void MarkReceivedWhileStructureBlocked()
+    {
+        if (Direction != MessageDirection.Inbound)
+        {
+            throw new ConversationsValidationException("Só uma mensagem do cliente pode ser marcada como recebida com a estrutura bloqueada.");
+        }
+
+        ReceivedWhileStructureBlocked = true;
+    }
+
     public int? ChannelDataVersion { get; private set; }
 
     /// <summary>

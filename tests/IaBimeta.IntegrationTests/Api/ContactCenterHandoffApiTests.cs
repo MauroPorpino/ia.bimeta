@@ -144,10 +144,10 @@ public sealed class ContactCenterHandoffApiTests(PostgresFixture banco)
         Assert.Equal(HttpStatusCode.NotFound, await s.Api.StatusAsync(forasteiro, HttpMethod.Get, $"/contact-center/items/{item}/conversation"));
         Assert.Equal(HttpStatusCode.NotFound, await s.Api.StatusAsync(forasteiro, HttpMethod.Post, $"/contact-center/items/{item}/claim", new { requestId = Guid.NewGuid() }));
 
-        // O gerente lê as filas da organização: vê o item, mas não opera nem lê o conteúdo por aqui (403).
+        // O gerente lê as filas da organização: vê o item e, desde H06-FUN-01 (decisão de 03/12/2026: supervisão por organização, QueueSupervise, sem participação em fila), LÊ o conteúdo; continua sem operar (403).
         Assert.Equal(HttpStatusCode.OK, await s.Api.StatusAsync(gerente, HttpMethod.Get, $"/contact-center/items/{item}"));
         Assert.Equal(HttpStatusCode.Forbidden, await s.Api.StatusAsync(gerente, HttpMethod.Post, $"/contact-center/items/{item}/claim", new { requestId = Guid.NewGuid() }));
-        Assert.Equal(HttpStatusCode.Forbidden, await s.Api.StatusAsync(gerente, HttpMethod.Get, $"/contact-center/items/{item}/conversation"));
+        Assert.Equal(HttpStatusCode.OK, await s.Api.StatusAsync(gerente, HttpMethod.Get, $"/contact-center/items/{item}/conversation"));
         Assert.Equal(IaBimeta.ContactCenter.Domain.QueueItemStatus.Waiting, (await s.C.ItemAsync(item))!.Status);
     }
 

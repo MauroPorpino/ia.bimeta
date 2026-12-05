@@ -78,7 +78,7 @@ public sealed class ConsentQueryService : IConsentQueries
             return null;
         }
 
-        contexto.Require(Permission.ConsentManage, sessao.OrganizationId);
+        contexto.Require(Permission.ConsentManage, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
         return sessao;
     }
 

@@ -66,6 +66,13 @@ public sealed class WorkflowsOptions
     /// <summary>A duração do lease de uma instância reivindicada: se o executor morrer, outra reivindica depois dele.</summary>
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(2);
 
+    /// <summary>
+    /// R5-04: o atraso do próximo olhar de uma instância recusada porque o contexto (ou a empresa) está inativo ou suspenso. Sem ele a instância continuaria devida e seria reivindicada de novo a cada ciclo, ocupando os primeiros lugares do lote
+    /// (<see cref="ExecutorPerTenantBatch"/>) e impedindo as instâncias legítimas de progredir. A recusa não gasta tentativa e não altera o histórico; quando o contexto volta, a instância antiga é cancelada como obsoleta e a nova mensagem do cliente
+    /// a acorda (Wake) já.
+    /// </summary>
+    public TimeSpan BlockedRetryDelay { get; set; } = TimeSpan.FromMinutes(2);
+
     public int ExecutorBatchSize { get; set; } = 20;
 
     public int ExecutorParallelism { get; set; } = 4;
@@ -83,7 +90,7 @@ public sealed class WorkflowsOptions
         }
 
         if (MaxRunIterations is < 1 or > 500 || StaleRetries is < 0 or > 10 || CapabilityBudget < TimeSpan.FromSeconds(1) || CapabilityBudget > TimeSpan.FromSeconds(30) || MaxActiveInstancesPerTenant is < 1 or > 1_000_000
-            || LeaseDuration < TimeSpan.FromSeconds(10) || ExecutorBatchSize is < 1 or > 1000 || ExecutorParallelism is < 1 or > 64 || ExecutorInterval < TimeSpan.FromMilliseconds(100) || ExecutorPerTenantBatch is < 1 or > 1000)
+            || BlockedRetryDelay < TimeSpan.FromSeconds(1) || BlockedRetryDelay > TimeSpan.FromDays(1) || LeaseDuration < TimeSpan.FromSeconds(10) || ExecutorBatchSize is < 1 or > 1000 || ExecutorParallelism is < 1 or > 64 || ExecutorInterval < TimeSpan.FromMilliseconds(100) || ExecutorPerTenantBatch is < 1 or > 1000)
         {
             throw new InvalidOperationException("Workflows:Options (runtime) com limite fora da faixa.");
         }

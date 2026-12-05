@@ -75,18 +75,18 @@ public sealed class UserService
     /// <summary>Concede o papel ao usuário na organização. Se já havia concessão, o papel é trocado.</summary>
     /// <exception cref="IdentityResourceNotFoundException">A organização ou o usuário não existem ou não são visíveis.</exception>
     /// <exception cref="AccessDeniedException">Falta a permissão de gerir usuários da organização.</exception>
-    public async Task GrantRoleAsync(Guid organizationId, Guid userId, Role role, CancellationToken cancellationToken = default)
+    public async Task GrantRoleAsync(Guid organizationId, Guid userId, Role role, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
-        await _admin.SetRoleAsync(organizationId, userId, role, cancellationToken);
+        await _admin.SetRoleAsync(organizationId, userId, role, cancellationToken, sensitive);
     }
 
     /// <summary>Revoga a concessão do usuário na organização. As sessões dele passam a ter menos permissão na próxima requisição.</summary>
     /// <exception cref="IdentityResourceNotFoundException">A organização ou a concessão não existem ou não são visíveis.</exception>
     /// <exception cref="AccessDeniedException">Falta a permissão de gerir usuários da organização.</exception>
-    public async Task RevokeRoleAsync(Guid organizationId, Guid userId, CancellationToken cancellationToken = default)
+    public async Task RevokeRoleAsync(Guid organizationId, Guid userId, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
         // As regras (elevação, último administrador, escopo) vivem no UserAdminService, que serve a esta rota e à API nova.
-        await _admin.RevokeRoleAsync(organizationId, userId, cancellationToken);
+        await _admin.RevokeRoleAsync(organizationId, userId, cancellationToken, sensitive);
     }
 
     /// <exception cref="IdentityResourceNotFoundException">A organização não existe ou não é visível ao usuário.</exception>

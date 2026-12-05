@@ -169,6 +169,6 @@ internal static class ConsentQueries
     public static Task<ConsentSessionInfo?> FindSessionAsync(ConversationsDbContext db, Guid sessionId, CancellationToken cancellationToken) =>
         db.Sessions.AsNoTracking()
             .Where(s => s.Id == sessionId)
-            .Join(db.Contacts.AsNoTracking(), s => s.ContactId, c => c.Id, (s, c) => new ConsentSessionInfo(s.OrganizationId, c.Id, c.ExternalRef))
+            .Join(db.Contacts.AsNoTracking(), s => s.ContactId, c => c.Id, (s, c) => new ConsentSessionInfo(s.OrganizationId, c.Id, c.ExternalRef, s.BusinessUnitId, s.DepartmentId))
             .FirstOrDefaultAsync(cancellationToken);
 }

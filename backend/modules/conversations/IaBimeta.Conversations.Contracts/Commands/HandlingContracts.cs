@@ -114,7 +114,8 @@ public sealed record TransferSessionCommand(
     Guid TransferId,
     string Reason,
     long? FenceToken = null,
-    HandlingPrecondition? Precondition = null);
+    HandlingPrecondition? Precondition = null,
+    DateTimeOffset? IntentStartedAt = null);
 
 /// <summary>
 /// A condição do estado de atendimento sobre a qual quem comanda (o ContactCenter) decidiu que a operação é autorizada: a sessão no modo
@@ -180,6 +181,11 @@ public enum TransferOutcome
     /// etc.). A autorização foi dada sobre um estado que mudou. Nada foi gravado, e repetir com a versão renovada não muda isto.
     /// </summary>
     HandlingChanged = 10,
+
+    /// <summary>
+    /// R4-01: o contexto operacional de ORIGEM da sessão (ou o de destino) está inativo ou fora da abrangência, ou a operação nasceu antes da última reativação do contexto (<c>IntentStartedAt</c> anterior ao corte). Nada foi gravado.
+    /// </summary>
+    StructureNotOperational = 11,
 }
 
 public sealed record TransferSessionResult(TransferOutcome Outcome, long? StateVersion);
@@ -242,7 +248,8 @@ public sealed record TransitionHandlingModeCommand(
     Guid TransitionId,
     string Reason,
     long? FenceToken = null,
-    HandlingPrecondition? Precondition = null);
+    HandlingPrecondition? Precondition = null,
+    DateTimeOffset? IntentStartedAt = null);
 
 public enum TransitionOutcome
 {
@@ -272,6 +279,9 @@ public enum TransitionOutcome
     /// etc.). A autorização foi dada sobre um estado que mudou. Nada foi gravado, e repetir com a versão renovada não muda isto.
     /// </summary>
     HandlingChanged = 9,
+
+    /// <summary>R4-01: o contexto operacional da sessão está inativo ou fora da abrangência, ou a operação nasceu antes da última reativação do contexto (<c>IntentStartedAt</c>). Nada foi gravado.</summary>
+    StructureNotOperational = 10,
 }
 
 /// <param name="MessageSeq">
@@ -317,6 +327,9 @@ public enum ResendOutcome
 
     /// <summary>A mensagem é de mídia (ADR 0031): o reenvio automático do arquivo não existe, e o atendente envia o arquivo de novo (uma nova resposta, com outro pedido).</summary>
     MediaNotSupported = 8,
+
+    /// <summary>DE-E06-020: o contexto operacional do atendimento está inativo; nenhuma solicitação de envio é criada (a retomada manual vale depois da reativação).</summary>
+    StructureNotOperational = 9,
 }
 
 public sealed record RequestResendResult(ResendOutcome Outcome, Guid? NewMessageId);

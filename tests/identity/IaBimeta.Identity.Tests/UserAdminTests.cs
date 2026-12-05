@@ -45,7 +45,7 @@ public class UserAdminTests
 
         public AuthenticationService Autenticacao => new(Tenants, Dados, Dados, Hasher, Opcoes, Relogio, Auditoria, Holder);
 
-        public SessionAuthenticator Autenticador => new(Dados, new EmbeddedEmMemoria(), Tenants, Relogio);
+        public SessionAuthenticator Autenticador => new(Dados, new EmbeddedEmMemoria(), Tenants, Relogio, new LeitorDeVinculosVazio());
 
         public void Politica(int? limite, bool habilitado) => Dados.DefinirPolitica(Tenant.TenantId, limite, habilitado);
 
@@ -674,7 +674,15 @@ public class UserAdminTests
     // Último administrador
 
     /// <summary>Um ator que tem as permissões de administrador do tenant mas NÃO é um usuário administrador contado (por exemplo, outra conta de gestão): serve para provar a proteção sem que o ator seja o alvo.</summary>
-    private static void ComoAdministradorExterno(Cenario c) =>
+    private static void ComoAdministradorExterno(Cenario c)
+    {
+        var ator = User.CreateFederated(c.Tenant.TenantId, "Ator externo", DateTimeOffset.UtcNow); // existe, está ativo e tem a autoridade persistida (E06-03), sem contar como administrador nem ocupar vaga
+        c.Dados.Usuarios.Add(ator);
+        c.Dados.Concessoes.Add(UserOrganizationGrant.Create(c.Tenant.TenantId, ator.Id, null, Role.OrganizationAdmin, DateTimeOffset.UtcNow, null));
+        c.Holder.Set(new RequestContext(c.Tenant.TenantId, "session", new ActorPrincipal(ator.Id, Guid.NewGuid(), RolePermissions.Expand(Role.OrganizationAdmin, null))));
+    }
+
+    private static void ComoAdministradorExternoAntigo(Cenario c) =>
         c.Holder.Set(new RequestContext(c.Tenant.TenantId, "session", new ActorPrincipal(Guid.NewGuid(), Guid.NewGuid(), RolePermissions.Expand(Role.OrganizationAdmin, null))));
 
     [Fact]

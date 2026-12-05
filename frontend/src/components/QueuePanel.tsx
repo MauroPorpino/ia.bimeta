@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { descreverErro, ehFalhaDeConexao, type ApiClient } from '../api/client';
 import type { AgentPresence, AgentStatus, CurrentUser, Message, QueueItem, ServiceQueue } from '../api/types';
 import type { CacheDeConversas } from '../cache';
+import { chaveDoContexto, pertenceAoContexto, useContextoEmpresarial } from '../contexto-empresarial';
 import { ROTULO_PRESENCA, rotuloSemNome, situacaoDoItem, tempoDecorrido } from '../format';
 import { usePolling } from '../hooks';
 
@@ -34,6 +35,8 @@ export function contarNaoLidas(mensagens: readonly Message[], visto: number | un
   return mensagens.filter((m) => m.direction === 'Inbound' && m.messageSeq > (visto ?? 0)).length;
 }
 
+const SEM_LISTAS: Record<Aba, QueueItem[] | null> = { waiting: null, mine: null };
+
 const POR_ABA: Record<Aba, { rotulo: string; vazio: string }> = {
   waiting: { rotulo: 'Aguardando', vazio: 'Nenhum atendimento aguardando.' },
   mine: { rotulo: 'Meus', vazio: 'Você não tem atendimentos em andamento.' },
@@ -64,10 +67,17 @@ export function QueuePanel({
   intervaloMs = 3000,
 }: Props) {
   const [aba, setAba] = useState<Aba>('waiting');
-  const [filaId, setFilaId] = useState('');
-  const [filas, setFilas] = useState<ServiceQueue[]>([]);
+  const [filaEscolhida, setFilaId] = useState('');
+  const [todasAsFilas, setFilas] = useState<ServiceQueue[]>([]);
+  // O contexto empresarial (organização, unidade, setor ou visão consolidada) filtra o que se vê. É preferência de interface: o servidor valida o acesso a cada consulta.
+  const { contexto, pronto } = useContextoEmpresarial();
+  const chaveDoCtx = chaveDoContexto(contexto);
+  const filas = useMemo(() => todasAsFilas.filter((f) => pertenceAoContexto(f, contexto)), [todasAsFilas, contexto]);
+  const filaId = filas.some((f) => f.id === filaEscolhida) ? filaEscolhida : '';
   // As duas listas são lidas juntas a cada ciclo: o contador da outra aba avisa de uma conversa nova mesmo com o atendente em "Meus".
-  const [listas, setListas] = useState<Record<Aba, QueueItem[] | null>>({ waiting: null, mine: null });
+  // Cada leitura leva a chave do contexto em que foi feita: ao trocar de contexto, o que veio de outro contexto some NA HORA (nunca aparece, mesmo atrasado).
+  const [lidas, setListas] = useState<{ chave: string; listas: Record<Aba, QueueItem[] | null> }>({ chave: '', listas: { waiting: null, mine: null } });
+  const listas = pronto && lidas.chave === chaveDoCtx ? lidas.listas : SEM_LISTAS;
   const [naoLidas, setNaoLidas] = useState<Record<string, number>>({});
   const [presenca, setPresenca] = useState<AgentPresence | null>(null);
   const [mudandoPresenca, setMudandoPresenca] = useState(false);
@@ -80,6 +90,9 @@ export function QueuePanel({
   // As listas: a cada 3 s, e na hora quando o filtro ou a versão mudam (uma ação na conversa, a conexão que voltou).
   usePolling(
     async (ativo) => {
+      if (!pronto) {
+        return; // a estrutura ainda não foi conferida: nada carrega antes de saber o contexto (nada fora dele aparece)
+      }
       if (!filasCarregadas.current) {
         try {
           const lista = await api.listarMinhasFilas();
@@ -113,14 +126,17 @@ export function QueuePanel({
           api.listarItens({ status: 'Waiting', queueId: filaId || undefined, take: 50 }),
           api.listarItens({ status: 'Assigned', assignedToMe: true, queueId: filaId || undefined, take: 50 }),
         ]);
+        // A API devolve tudo o que a pessoa pode ver; o contexto escolhido recorta no cliente (as listas não aceitam filtro por organização, unidade ou setor).
+        const aguardandoNoContexto = aguardando.filter((i) => pertenceAoContexto(i, contexto));
+        const meusNoContexto = meus.filter((i) => pertenceAoContexto(i, contexto));
         if (ativo()) {
-          setListas({ waiting: aguardando, mine: meus });
+          setListas({ chave: chaveDoCtx, listas: { waiting: aguardandoNoContexto, mine: meusNoContexto } });
           onErroDeRede('fila', null);
-          garantirNomes([...aguardando, ...meus].map((i) => i.id));
+          garantirNomes([...aguardandoNoContexto, ...meusNoContexto].map((i) => i.id));
         }
         // O selo de mensagens novas das conversas do atendente (a aberta na tela mostra as dela mesma). Falha aqui não é erro.
         if (cache) {
-          const alvos = meus.filter((i) => i.id !== itemSelecionado).slice(0, CONVERSAS_PARA_SELO);
+          const alvos = meusNoContexto.filter((i) => i.id !== itemSelecionado).slice(0, CONVERSAS_PARA_SELO);
           const contagens = await Promise.all(
             alvos.map(async (i) => {
               try {
@@ -142,7 +158,7 @@ export function QueuePanel({
       }
     },
     intervaloMs,
-    `${filaId}|${versaoDaLista}`,
+    `${filaId}|${versaoDaLista}|${chaveDoCtx}|${pronto}`,
   );
 
   const itens = listas[aba];
@@ -160,7 +176,7 @@ export function QueuePanel({
   const nomeDaFila = useMemo(() => new Map(filas.map((f) => [f.id, f.name])), [filas]);
 
   function trocarFila(id: string) {
-    setListas({ waiting: null, mine: null });
+    setListas({ chave: '', listas: SEM_LISTAS });
     setFilaId(id);
   }
 

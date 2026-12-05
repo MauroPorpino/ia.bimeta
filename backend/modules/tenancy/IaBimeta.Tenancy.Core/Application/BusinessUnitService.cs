@@ -66,7 +66,7 @@ public sealed class BusinessUnitService
             "tenancy.business-unit.list", "organization", organizationId.ToString(), cancellationToken);
 
         var unidades = await _units.ListByOrganizationAsync(organizationId, cancellationToken);
-        return unidades.Select(BusinessUnitView.From).ToList();
+        return unidades.Select(u => BusinessUnitView.From(u)).ToList();
     }
 
     /// <summary>Uma unidade de outro tenant, ou de organização sem permissão de leitura, devolve <c>null</c> (TEN-2).</summary>

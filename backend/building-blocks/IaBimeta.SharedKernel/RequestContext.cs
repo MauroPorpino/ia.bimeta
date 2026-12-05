@@ -32,4 +32,52 @@ public sealed class RequestContext
 
     /// <summary>Contexto sem usuário (desenvolvimento, seed, jobs): as permissões de usuário não se aplicam (<see cref="AccessPolicy"/>).</summary>
     public bool IsSystem => Principal is null;
+
+    /// <summary>
+    /// E06-03: o MESMO contexto com a autoridade REDUZIDA à interseção entre a que a requisição trouxe e a que está PERSISTIDA agora (permissões efetivas e vínculos estruturais, relidos dentro da trava de quem muda autoridade).
+    /// Só reduz, nunca amplia: uma permissão sobrevive se as duas fontes a dão (a de tenant de um lado e a de organização do outro resulta na de organização); numa organização com vínculos de um lado só vale o lado restrito; com
+    /// vínculos dos dois, só o que cabe nos dois (interseção vazia nega tudo na organização, nunca vira "organização inteira"). O limite Embedded da sessão é mantido. Contexto de sistema não muda.
+    /// </summary>
+    public RequestContext NarrowTo(IEnumerable<PermissionGrant> persistedGrants, IEnumerable<StructureLink> persistedLinks)
+    {
+        ArgumentNullException.ThrowIfNull(persistedGrants);
+        ArgumentNullException.ThrowIfNull(persistedLinks);
+        if (Principal is null)
+        {
+            return this;
+        }
+
+        var persistidas = persistedGrants.ToList();
+        var concessoes = new List<PermissionGrant>();
+        foreach (var original in Principal.Grants)
+        {
+            foreach (var atual in persistidas.Where(p => p.Permission == original.Permission))
+            {
+                PermissionGrant? resultado = original.OrganizationId is null ? atual : atual.OrganizationId is null || atual.OrganizationId == original.OrganizationId ? original : null;
+                if (resultado is { } r && !concessoes.Any(c => c.Permission == r.Permission && c.OrganizationId == r.OrganizationId))
+                {
+                    concessoes.Add(r);
+                }
+            }
+        }
+
+        var originais = Principal.StructureLinks;
+        var atuais = persistedLinks.ToList();
+        var vinculos = new List<StructureLink>();
+        foreach (var organizacao in originais.Select(l => l.OrganizationId).Concat(atuais.Select(l => l.OrganizationId)).Distinct())
+        {
+            var deOrigem = originais.Where(l => l.OrganizationId == organizacao).ToList();
+            var dePersistido = atuais.Where(l => l.OrganizationId == organizacao).ToList();
+            if (deOrigem.Count == 0 || dePersistido.Count == 0)
+            {
+                vinculos.AddRange(deOrigem.Count > 0 ? deOrigem : dePersistido); // um lado sem vínculo é "organização inteira": a interseção é o lado restrito
+                continue;
+            }
+
+            var comuns = deOrigem.Where(l => StructureScope.IsWithin(l, dePersistido)).Concat(dePersistido.Where(l => StructureScope.IsWithin(l, deOrigem))).Distinct().ToList();
+            vinculos.AddRange(comuns.Count > 0 ? comuns : [new StructureLink(organizacao, Guid.Empty, null)]); // vazio nunca vira "organização inteira": o vínculo sentinela não casa com nada
+        }
+
+        return new RequestContext(TenantId, Origin, new ActorPrincipal(Principal.UserId, Principal.SessionId, concessoes, Principal.Embedded, vinculos));
+    }
 }

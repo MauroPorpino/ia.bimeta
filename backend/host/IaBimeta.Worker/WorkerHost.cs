@@ -72,6 +72,9 @@ public static class WorkerHost
         opcoes.Validate();
         builder.Services.AddSingleton(opcoes);
 
+        // E06-R3-01: as travas consultivas (transferência x desativação de estrutura, admissão de usuários) só coordenam dentro de UM banco: sem provar que Tenancy, Identity e Conversations usam o mesmo banco, a partida falha (como na API).
+        SharedDatabaseGuard.Require(modulo => ResolveConnectionString(builder.Configuration, modulo));
+
         // O RequestContext é estabelecido só nos hosts (TEN-1), por escopo de entrega.
         builder.Services.AddScoped<RequestContextHolder>();
         builder.Services.AddScoped<IRequestContextAccessor>(provider => provider.GetRequiredService<RequestContextHolder>());
@@ -215,12 +218,14 @@ public static class WorkerHost
     }
 
     // Todos os módulos usam o mesmo banco por enquanto: a string própria do módulo, senão a padrão e, por compatibilidade, a do Tenancy.
+    // A string EFETIVA de um módulo (a própria, senão a padrão, senão a do Tenancy): a MESMA regra que a guarda do banco compartilhado usa (E06-R3-01).
+    private static string? ResolveConnectionString(IConfiguration configuracao, string module) =>
+        configuracao.GetConnectionString(module) ?? configuracao.GetConnectionString("Default") ?? configuracao.GetConnectionString("Tenancy");
+
     private static string ConnectionStringOf(IServiceProvider provider, string module)
     {
         var configuracao = provider.GetRequiredService<IConfiguration>();
-        var texto = configuracao.GetConnectionString(module)
-            ?? configuracao.GetConnectionString("Default")
-            ?? configuracao.GetConnectionString("Tenancy")
+        var texto = ResolveConnectionString(configuracao, module)
             ?? throw new InvalidOperationException($"A string de conexão 'ConnectionStrings:{module}' (ou 'Default') não está configurada.");
         return WithApplicationName(texto, "IaBimeta.Worker");
     }

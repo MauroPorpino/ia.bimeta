@@ -21,12 +21,22 @@ public sealed class SessionAuthenticator
     private readonly ITenantDirectory _tenants;
     private readonly TimeProvider _clock;
 
-    public SessionAuthenticator(IAuthenticationStore store, IEmbeddedStore embedded, ITenantDirectory tenants, TimeProvider clock)
+    private readonly IStructureLinkReader _links;
+    private readonly IStructureOperationGate? _structureGate;
+
+    /// <param name="links">
+    /// R4-04 (quarta auditoria, 01/12/2026): OBRIGATÓRIO. A ausência do leitor nunca pode virar "sem vínculos" (que significa a organização inteira, DE-E06-015): sem ele a composição falha na resolução (falha segura). Lista vazia devolvida
+    /// por uma leitura bem-sucedida é a abrangência integral da organização já autorizada; falha na leitura propaga (nunca autentica com abrangência ampliada).
+    /// </param>
+    public SessionAuthenticator(IAuthenticationStore store, IEmbeddedStore embedded, ITenantDirectory tenants, TimeProvider clock, IStructureLinkReader links, IStructureOperationGate? structureGate = null)
     {
+        ArgumentNullException.ThrowIfNull(links);
         _store = store;
         _embedded = embedded;
         _tenants = tenants;
         _clock = clock;
+        _links = links;
+        _structureGate = structureGate;
     }
 
     public async Task<AuthenticatedPrincipal?> AuthenticateAsync(string? token, CancellationToken cancellationToken = default)
@@ -92,7 +102,9 @@ public sealed class SessionAuthenticator
         var plataforma = tenant.Kind == TenantKind.Platform;
         var permissoes = EffectivePermissions.Compute(concessoes, ajustes).Where(g => PlatformPermissions.IsPlatform(g.Permission) == plataforma).ToList();
 
-        return new AuthenticatedPrincipal(sessao.TenantId, usuario.Id, sessao.Id, permissoes, IsPlatform: plataforma);
+        // Etapa 06: os vínculos com unidades e setores restringem o acesso operacional (lidos a cada requisição: revogar o vínculo vale já na próxima, inclusive em sessão aberta). Não existem no tenant técnico.
+        var vinculos = !plataforma ? await _links.ListAsync(sessao.TenantId, usuario.Id, cancellationToken) : [];
+        return new AuthenticatedPrincipal(sessao.TenantId, usuario.Id, sessao.Id, permissoes, IsPlatform: plataforma, StructureLinks: vinculos);
     }
 
     private async Task<AuthenticatedPrincipal?> AuthenticateEmbeddedAsync(Session sessao, User usuario, IReadOnlyList<UserOrganizationGrant> concessoes, IReadOnlyList<UserPermissionOverride> ajustes, CancellationToken cancellationToken)
@@ -104,6 +116,12 @@ public sealed class SessionAuthenticator
 
         var conexao = await _embedded.FindConnectionAsync(sessao.TenantId, conexaoId, forUpdate: false, cancellationToken);
         if (conexao is null || !conexao.IsActive)
+        {
+            return null;
+        }
+
+        // Etapa 06: a organização da conexão inativa (ou inexistente) bloqueia a sessão embutida: nenhum acesso operacional novo a estrutura inativa. O mapeamento da conexão nunca cria nem reativa estrutura.
+        if (_structureGate is not null && !(await _structureGate.GetAsync(sessao.TenantId, conexao.OrganizationId, null, null, cancellationToken)).IsOperational)
         {
             return null;
         }
@@ -145,7 +163,9 @@ public sealed class SessionAuthenticator
             ? new List<PermissionGrant>()
             : EmbeddedSessionPolicy.Filter(EffectivePermissions.Compute(concessoes, ajustes), conexao.OrganizationId);
 
+        // Só os vínculos da organização da conexão valem na sessão embutida (o limite duro continua sendo o da conexão).
+        var vinculos = (await _links.ListAsync(sessao.TenantId, usuario.Id, cancellationToken)).Where(l => l.OrganizationId == conexao.OrganizationId).ToList();
         return new AuthenticatedPrincipal(
-            sessao.TenantId, usuario.Id, sessao.Id, permissoes, SessionKind.Embedded, conexaoId, new EmbeddedScope(conexao.OrganizationId, somenteCliente));
+            sessao.TenantId, usuario.Id, sessao.Id, permissoes, SessionKind.Embedded, conexaoId, new EmbeddedScope(conexao.OrganizationId, somenteCliente), StructureLinks: vinculos);
     }
 }

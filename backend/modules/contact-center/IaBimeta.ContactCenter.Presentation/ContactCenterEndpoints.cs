@@ -415,6 +415,7 @@ public static class ContactCenterEndpoints
             {
                 CloseSessionDelegatedOutcome.Applied or CloseSessionDelegatedOutcome.AlreadyApplied or CloseSessionDelegatedOutcome.AlreadyClosed => Results.Ok(resultado),
                 CloseSessionDelegatedOutcome.SessionNotFound => Results.NotFound(),
+                CloseSessionDelegatedOutcome.StructureNotOperational => StructureInactiveProblem("O encerramento não foi aplicado."),
                 _ => Results.Problem(title: "O atendimento mudou", detail: $"O encerramento não foi aplicado ({resultado.Outcome}). Releia a conversa e tente de novo.", statusCode: StatusCodes.Status409Conflict),
             };
         });
@@ -483,12 +484,20 @@ public static class ContactCenterEndpoints
             ? data
             : null;
 
+    /// <summary>R4-01: a recusa estrutural das operações de atendimento (409, <c>code = StructureNotOperational</c>): o contexto (organização, unidade, setor ou abrangência) do atendimento não opera; o histórico continua consultável e a retomada é manual depois da reativação.</summary>
+    internal static IResult StructureInactiveProblem(string efeito) => Results.Problem(
+        title: "Atendimento indisponível",
+        detail: $"A estrutura responsável por este atendimento (organização, unidade ou setor, ou a abrangência que o atende) está inativa ou indisponível. {efeito} O histórico continua disponível; depois da reativação, repita a ação.",
+        statusCode: StatusCodes.Status409Conflict,
+        extensions: new Dictionary<string, object?> { ["code"] = "StructureNotOperational" });
+
     // O desfecho do Conversations vira o status HTTP (o mesmo para a resposta de texto e para a de modelo).
     private static IResult ReplyResult(RegisterHumanReplyResult resultado) => resultado.Outcome switch
     {
         RegisterHumanReplyOutcome.Applied or RegisterHumanReplyOutcome.AlreadyApplied => Results.Ok(resultado),
         RegisterHumanReplyOutcome.ContentRejected => Results.Problem(title: "Resposta recusada", detail: "O conteúdo da resposta não é aceito.", statusCode: StatusCodes.Status400BadRequest),
         RegisterHumanReplyOutcome.SessionNotFound => Results.NotFound(),
+        RegisterHumanReplyOutcome.StructureNotOperational => StructureInactiveProblem("A resposta não foi registrada nem enviada."),
         _ => Results.Problem(title: "O atendimento mudou", detail: $"A resposta não foi enviada ({resultado.Outcome}). Releia a conversa e tente de novo.", statusCode: StatusCodes.Status409Conflict),
     };
 
@@ -554,6 +563,11 @@ public static class ContactCenterEndpoints
         {
             return Results.NotFound();
         }
+        catch (StructureNotOperationalException)
+        {
+            // DE-E06-022 e DE-E06-023: prioridade e vínculo manual de cliente em contexto que não opera. A mensagem é fixa e sem dado do atendimento.
+            return StructureInactiveProblem("A alteração não foi aplicada: o valor anterior e o histórico foram preservados.");
+        }
         catch (ContactCenterValidationException ex)
         {
             return ex.Code is null
@@ -580,6 +594,11 @@ public static class ContactCenterEndpoints
                     ["code"] = "TemplateParametersInvalid",
                     ["errors"] = ex.Errors.Select(e => new { key = e.Key, code = e.Code, message = e.Message }).ToList(),
                 });
+        }
+        catch (ContactCenterRuleException ex) when (ex.Rule == ContactCenterRule.StructureNotOperational)
+        {
+            // R5-08: a recusa estrutural tem SEMPRE o mesmo contrato (409 + code StructureNotOperational), qualquer que seja a operação humana (assumir, soltar, devolver à IA, transferir, atribuir, encerrar).
+            return StructureInactiveProblem("A operação não foi aplicada.");
         }
         catch (ContactCenterRuleException ex)
         {

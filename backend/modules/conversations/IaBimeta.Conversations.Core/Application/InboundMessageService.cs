@@ -23,6 +23,7 @@ public sealed class InboundMessageService : IConversationIngestion
     private readonly IRequestContextAccessor _context;
     private readonly TimeProvider _clock;
     private readonly IChannelUnitAuthorization _channelUnits;
+    private readonly IStructureOperationGate? _structureGate;
 
     public InboundMessageService(
         IConversationStore store,
@@ -32,8 +33,10 @@ public sealed class InboundMessageService : IConversationIngestion
         ITenantSettings tenantSettings,
         IRequestContextAccessor context,
         TimeProvider clock,
-        IChannelUnitAuthorization channelUnits)
+        IChannelUnitAuthorization channelUnits,
+        IStructureOperationGate? structureGate = null)
     {
+        _structureGate = structureGate;
         _store = store;
         _organizations = organizations;
         _units = units;
@@ -148,6 +151,9 @@ public sealed class InboundMessageService : IConversationIngestion
         }
     }
 
+    // Folga entre o instante da recepção e o da transferência para considerar a localização de origem (só adiciona marcas).
+    private static readonly TimeSpan TransferClockMargin = TimeSpan.FromSeconds(5);
+
     private async Task<IngestInboundMessageResult> RegistrarAsync(
         RequestContext contexto,
         IngestInboundMessageCommand command,
@@ -159,8 +165,34 @@ public sealed class InboundMessageService : IConversationIngestion
         var agora = _clock.GetUtcNow();
 
         // Uma sessão fechada entre achar e travar é rara (o encerramento é uma ação administrativa): tenta de novo.
+        // R5-03: o estado estrutural é lido ANTES de abrir a transação (nunca numa segunda conexão enquanto a do registro está presa: sob concorrência alta isso esgota o pool). O alvo é a localização da sessão aberta do
+        // contato ou, se ele não tem, a do comando; se, sob a trava, a sessão estiver noutra localização (transferida no intervalo), a tentativa se repete com a localização real.
+        (Guid Org, Guid? Unit, Guid? Dept)? alvoConhecido = null;
+        Guid? sessaoConhecida = null;
+        var evidencia = command.ReceivedAt is { } recebida ? new ReceiptEvidence(recebida, command.ReceiptSnapshot) : null;
         for (var tentativa = 0; tentativa < 3; tentativa++)
         {
+            var aberta = alvoConhecido is null ? await _store.FindOpenSessionLocationAsync(command.ChannelInstanceId, referenciaDoContato, cancellationToken) : null;
+            var alvo = alvoConhecido ?? (aberta is { } a ? (a.OrganizationId, a.BusinessUnitId, a.DepartmentId) : (command.OrganizationId, unidadeId, command.DepartmentId));
+            var sessaoPrevia = sessaoConhecida ?? aberta?.SessionId;
+            var estrutura = _structureGate is null ? null : await _structureGate.GetAsync(contexto.TenantId, alvo.Org, alvo.Unit, alvo.Dept, cancellationToken, evidencia);
+
+            // R8-01: a localização pode mudar entre a recepção e o processamento. Se a sessão foi transferida DEPOIS da recepção (com folga de relógio, só no sentido conservador), a mensagem chegou numa localização de ORIGEM: ela também é julgada
+            // (restauração que a alterou depois da recepção, ou bloqueio ainda vigente). Só consulta o histórico de transferências quando há evidência e a sessão existe; a minoria.
+            var origemMarca = false;
+            if (evidencia is not null && _structureGate is not null && sessaoPrevia is { } previa)
+            {
+                foreach (var origem in await _store.ListTransferOriginsSinceAsync(previa, evidencia.Snapshot, evidencia.At - TransferClockMargin, cancellationToken))
+                {
+                    var estadoDaOrigem = await _structureGate.GetAsync(contexto.TenantId, alvo.Org, origem.BusinessUnitId, origem.DepartmentId, cancellationToken, evidencia);
+                    if (!estadoDaOrigem.IsOperational || estadoDaOrigem.ReceivedBeforeRestoration)
+                    {
+                        origemMarca = true;
+                        break;
+                    }
+                }
+            }
+
             await using var trabalho = await _store.BeginAsync(cancellationToken);
 
             var contato = await trabalho.GetOrCreateContactAsync(command.ChannelInstanceId, referenciaDoContato, command.ContactDisplayName, agora, cancellationToken);
@@ -172,6 +204,16 @@ public sealed class InboundMessageService : IConversationIngestion
                 continue;
             }
 
+            if (sessao.OrganizationId != alvo.Org || sessao.BusinessUnitId != alvo.Unit || sessao.DepartmentId != alvo.Dept)
+            {
+                alvoConhecido = (sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId);
+                sessaoConhecida = sessao.Id;
+                continue;
+            }
+
+            // R5-03: SEM a trava estrutural, de propósito. Quem registra uma mensagem não pode esperar a confirmação de uma restauração em curso: uma mensagem que chega enquanto o contexto ainda é BLOQUEADO (estado confirmado) é do período
+            // do bloqueio, e esperar a confirmação a faria parecer posterior a ela. A classificação é pelo estado CONFIRMADO lido imediatamente antes da transação do registro, nunca por relógio: lido bloqueado, a mensagem é marcada; lido operacional
+            // depois de a restauração confirmar, o instante da mensagem (tomado ao início do registro, quando ela chegou) é, no pior caso, anterior ao corte e o corte temporal a descarta (lado seguro).
             // Sob a trava da sessão: dois eventos iguais simultâneos se enfileiram aqui, e o segundo vê o primeiro.
             var duplicada = await trabalho.FindMessageByProviderEventAsync(command.ChannelInstanceId, evento, cancellationToken);
             if (duplicada is not null)
@@ -203,6 +245,19 @@ public sealed class InboundMessageService : IConversationIngestion
             var mensagem = Message.CreateInbound(
                 contexto.TenantId, sessao.Id, conversa.Id, command.ChannelInstanceId, registro, evento, command.ProviderTimestamp, command.Kind, command.Text, agora, command.MessageLocale,
                 command.ChannelData);
+            // R5-03: a ADMISSÃO. O estado estrutural CONFIRMADO do contexto da sessão foi lido logo antes da transação do registro (acima), e a marca vai com a mensagem. Se o contexto não opera agora, a mensagem é preservada mas NUNCA vira entrada de
+            // processamento automático, mesmo que a restauração seja confirmada em seguida (a decisão é pela ordem de confirmação no banco, não por relógio). Se opera agora e é inativado logo depois, o consumidor recusa (gate no
+            // processamento); se foi inativado e restaurado sem ninguém observar, o corte temporal (OperationalSince) a torna obsoleta. Falha de leitura propaga (a ingestão é refeita), nunca admite por engano.
+            var bloqueada = false;
+            // R8-01: a mensagem que esperou no Inbox é julgada por EVIDÊNCIA da ordem da recepção, não por contenção de trava nem por relógio sozinho. O Tenancy compara o snapshot que o Receiver tomou ao receber com as transações de
+            // restauração que de fato alteraram a cadeia da localização EFETIVA da sessão (alvo): ela chegou antes de uma restauração deste contexto? Contexto continuamente operacional, abrangência que continuou atendendo o contexto,
+            // transação desfeita e restauração de OUTRO contexto nunca marcam. Se a sessão foi transferida depois da recepção, a localização de ORIGEM também é julgada (ver acima).
+            if ((estrutura is not null && (!estrutura.IsOperational || estrutura.ReceivedBeforeRestoration)) || origemMarca)
+            {
+                mensagem.MarkReceivedWhileStructureBlocked();
+                bloqueada = true;
+            }
+
             trabalho.Add(mensagem);
             if (command.Attachment is { } arquivo)
             {
@@ -220,7 +275,7 @@ public sealed class InboundMessageService : IConversationIngestion
                     contexto.TenantId,
                     sessao.Id,
                     ConversationEventTypes.InboundMessageRegistered,
-                    new InboundMessageRegisteredV1(sessao.Id, conversa.Id, mensagem.Id, registro.InboundSeq, mensagem.Kind, mensagem.ContentState, registro.LateArrival, mensagem.ChannelInstanceId, comandoDeSaida),
+                    new InboundMessageRegisteredV1(sessao.Id, conversa.Id, mensagem.Id, registro.InboundSeq, mensagem.Kind, mensagem.ContentState, registro.LateArrival, mensagem.ChannelInstanceId, comandoDeSaida, bloqueada),
                     agora));
             await trabalho.CommitAsync(eventos, cancellationToken);
 
@@ -330,7 +385,7 @@ public sealed class InboundMessageService : IConversationIngestion
                     contexto.TenantId,
                     sessao.Id,
                     ConversationEventTypes.MessageContentReady,
-                    new MessageContentReadyV1(sessao.Id, mensagem.Id, mensagem.InboundSeq!.Value),
+                    new MessageContentReadyV1(sessao.Id, mensagem.Id, mensagem.InboundSeq!.Value, mensagem.ReceivedWhileStructureBlocked),
                     _clock.GetUtcNow()),
             },
             cancellationToken);
@@ -363,7 +418,7 @@ public sealed class InboundMessageService : IConversationIngestion
                     contexto.TenantId,
                     sessao.Id,
                     ConversationEventTypes.MessageContentFailed,
-                    new MessageContentFailedV1(sessao.Id, mensagem.Id, mensagem.InboundSeq!.Value, motivo),
+                    new MessageContentFailedV1(sessao.Id, mensagem.Id, mensagem.InboundSeq!.Value, motivo, mensagem.ReceivedWhileStructureBlocked),
                     _clock.GetUtcNow()),
             },
             cancellationToken);

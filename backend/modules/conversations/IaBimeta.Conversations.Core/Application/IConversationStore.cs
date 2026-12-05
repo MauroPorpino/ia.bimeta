@@ -11,7 +11,7 @@ public sealed record SessionCursor(DateTimeOffset LastMessageAt, Guid Id);
 public sealed record MessageCursor(DateTimeOffset OccurredAt, long MessageSeq);
 
 /// <param name="OrganizationIds">As organizações visíveis ao usuário, ou <c>null</c> para todas (contexto de sistema ou concessão de tenant).</param>
-public sealed record SessionListFilter(IReadOnlySet<Guid>? OrganizationIds, SessionStatus? Status, SessionCursor? After, int Take);
+public sealed record SessionListFilter(IReadOnlySet<Guid>? OrganizationIds, SessionStatus? Status, SessionCursor? After, int Take, StructureScope? Scope = null);
 
 /// <param name="ThroughMessageSeq">Só as mensagens com <c>MessageSeq</c> até este valor (a fronteira de um período), aplicado antes da paginação.</param>
 public sealed record MessagePageFilter(HistoryOrder Order, MessageCursor? After, int Take, long? ThroughMessageSeq = null, Guid? MessageId = null, long? AfterMessageSeq = null);
@@ -32,12 +32,24 @@ public sealed record SessionRow(
 /// tenant nunca é encontrado nem listado. As leituras daqui não travam nada; quem muda estado usa
 /// <see cref="BeginAsync"/>.
 /// </summary>
+/// <summary>R8-01: a localização de origem de uma transferência (a organização da sessão não muda por transferência).</summary>
+public sealed record TransferOrigin(Guid? BusinessUnitId, Guid? DepartmentId);
+
 public interface IConversationStore
 {
     /// <summary>Abre a unidade de trabalho: uma transação em que a linha da sessão é travada antes de ser lida e alterada.</summary>
     Task<IConversationUnitOfWork> BeginAsync(CancellationToken cancellationToken);
 
     Task<SessionRow?> FindSessionAsync(Guid sessionId, CancellationToken cancellationToken);
+
+    /// <summary>A localização (organização, unidade, setor) da sessão aberta do contato, sem trava e fora de qualquer transação; nulo se o contato não tem sessão aberta.</summary>
+    Task<(Guid SessionId, Guid OrganizationId, Guid? BusinessUnitId, Guid? DepartmentId)?> FindOpenSessionLocationAsync(ChannelInstanceId channelInstanceId, string contactReference, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// R8-01: as localizações de ORIGEM (unidade e setor) das transferências da sessão confirmadas DEPOIS da recepção, sem trava e fora de qualquer transação. A ordem é provada pela visibilidade transacional da própria linha da transferência contra o
+    /// snapshot da recepção; sem snapshot confiável (evento antigo, outro cluster), vale o instante informado (<paramref name="since"/>).
+    /// </summary>
+    Task<IReadOnlyList<TransferOrigin>> ListTransferOriginsSinceAsync(Guid sessionId, string? receiptSnapshot, DateTimeOffset since, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<SessionRow>> ListSessionsAsync(SessionListFilter filter, CancellationToken cancellationToken);
 
@@ -83,6 +95,18 @@ public interface IConversationUnitOfWork : IAsyncDisposable
     /// </summary>
     Task<Guid> GetOrCreateOpenSessionIdAsync(
         Contact contact, Guid organizationId, Guid? businessUnitId, Guid? departmentId, HandlingMode initialHandlingMode, AssociationMode associationMode, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// E06-05: toma, até o fim da transação, a trava estrutural do tenant em modo COMPARTILHADO (a desativação de estrutura a toma em modo exclusivo, ver <see cref="IaBimeta.SharedKernel.StructureLock"/>). Chame DEPOIS da trava da sessão e ANTES de ler o gate de
+    /// estrutura do destino: assim a confirmação da transferência e a desativação do destino ficam numa ordem única.
+    /// </summary>
+    Task LockStructureSharedAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// R5-01: toma, até o fim da transação, a trava de LOCALIZAÇÃO da sessão em modo EXCLUSIVO (ver <see cref="IaBimeta.SharedKernel.SessionLocationLock"/>). A transferência a toma logo depois da trava estrutural compartilhada; as operações que autorizam
+    /// pela localização da sessão (prioridade, vínculo manual) a tomam compartilhada e relêem a localização: nenhuma delas usa uma localização que a transferência já tenha mudado, nem a transferência muda a localização no meio delas.
+    /// </summary>
+    Task LockSessionLocationExclusiveAsync(Guid sessionId, CancellationToken cancellationToken);
 
     /// <summary>Trava a linha da sessão e a devolve já rastreada para alteração, ou <c>null</c> se ela não existe no tenant.</summary>
     Task<ServiceSession?> LockSessionAsync(Guid sessionId, CancellationToken cancellationToken);
@@ -138,6 +162,7 @@ public interface IConversationUnitOfWork : IAsyncDisposable
     Task<bool> HasInboundAfterAsync(Guid sessionId, long messageSeq, CancellationToken cancellationToken);
 
     /// <summary>A última entrada do cliente (a de <c>InboundSeq</c> informado) é um comando de saída confirmado? Lida sob a trava da sessão: é o ponto efetivo de autorização do trabalho automático pendente (ADR 0041).</summary>
+    // R5-03: também é verdadeiro quando a última entrada foi registrada com o contexto estrutural bloqueado (o mesmo tratamento do comando de saída: nada pendente para a IA).
     Task<bool> LastInboundIsOptOutCommandAsync(Guid sessionId, long lastInboundSeq, CancellationToken cancellationToken);
 
     /// <summary>Trava (até o fim da transação) o telefone na organização, a MESMA trava do registro de consentimento: a revogação por palavra-chave e um registro concorrente se serializam.</summary>

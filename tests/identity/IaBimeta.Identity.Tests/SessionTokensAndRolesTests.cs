@@ -108,6 +108,7 @@ public class RolePermissionsTests
                 Permission.ConversationManage,
                 Permission.ChannelRead,
                 Permission.QueueRead,
+                Permission.QueueSupervise, // H06-FUN-01: o gerente supervisiona (lê o conteúdo) as filas sem restrição de participação; não gere filas
                 Permission.IntegrationRead,
                 Permission.WorkflowRead, // ADR 0037: o gerente lê e simula fluxos, mas não edita nem publica
                 Permission.WorkflowTest,
@@ -123,6 +124,36 @@ public class RolePermissionsTests
 
         Assert.DoesNotContain(Permission.QueueRead, permissoes);
         Assert.DoesNotContain(Permission.QueueManage, permissoes);
+    }
+
+    [Theory]
+    [InlineData(Role.User)]
+    [InlineData(Role.Attendant)]
+    public void QueueSupervise_nao_e_concedida_ao_usuario_comum_nem_ao_atendente(Role papel)
+    {
+        Assert.DoesNotContain(Permission.QueueSupervise, Permissoes(papel, Organizacao));
+        Assert.DoesNotContain(Permission.QueueSupervise, RolePermissions.Expand(papel, null).Select(p => p.Permission));
+    }
+
+    [Fact]
+    public void QueueSupervise_so_vai_ao_gerente_e_ao_administrador_nunca_aos_papeis_da_plataforma_nem_a_sessao_embutida()
+    {
+        var comSupervisao = Enum.GetValues<Role>().Where(r => RolePermissions.Expand(r, null).Any(p => p.Permission == Permission.QueueSupervise)).ToList();
+        Assert.Equal(new[] { Role.Manager, Role.OrganizationAdmin }.Order(), comSupervisao.Order());
+        Assert.DoesNotContain(Permission.QueueSupervise, EmbeddedSessionPolicy.AllowedPermissions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Quem_administra_um_gerente_cobre_todas_as_permissoes_dele_inclusive_a_de_supervisao(bool escopoDoTenant)
+    {
+        // A regra de cobertura (quem tem menos não alcança quem tem mais) exige que o administrador TENHA QueueSupervise: sem ela ele deixaria de poder atribuir ou administrar o perfil Gerente. Por isso o padrão do administrador a inclui,
+        // sem ampliar o poder dele: como gere filas (QueueManage), já lia o conteúdo.
+        var escopo = escopoDoTenant ? (Guid?)null : Organizacao;
+        var administrador = RolePermissions.Expand(Role.OrganizationAdmin, escopo);
+        Assert.All(RolePermissions.Expand(Role.Manager, escopo), p => Assert.Contains(p, administrador));
+        Assert.Contains(new PermissionGrant(Permission.QueueManage, escopo), administrador);
     }
 
     [Fact]

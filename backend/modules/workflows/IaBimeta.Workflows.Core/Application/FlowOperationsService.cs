@@ -105,7 +105,7 @@ public sealed class FlowOperationsService
     {
         _auth.RequireAny(Permission.WorkflowRead);
         return (await _store.ListActivationsAsync(cancellationToken))
-            .Where(a => _auth.Context.IsAllowed(Permission.WorkflowRead, a.OrganizationId))
+            .Where(a => _auth.Context.IsAllowed(Permission.WorkflowRead, a.OrganizationId) && _auth.Context.IsWithinStructureLinks(a.OrganizationId, a.BusinessUnitId, null)) // E06-01: a ativação é da UNIDADE: quem é restrito por vínculos só a vê na sua
             .OrderBy(a => a.WorkflowKey, StringComparer.Ordinal)
             .ThenByDescending(a => a.Priority)
             .Select(FlowActivationView.From)
@@ -117,6 +117,7 @@ public sealed class FlowOperationsService
         ArgumentNullException.ThrowIfNull(request);
         _auth.RequireAny(Permission.WorkflowPublish);
         await _auth.RequireAsync(Permission.WorkflowPublish, request.OrganizationId, "workflows.activation.create", null, cancellationToken, WorkflowsAuthorizer.ActivationResource);
+        await RequireWithinAsync(request.OrganizationId, request.BusinessUnitId, "workflows.activation.create", null, cancellationToken);
         await ValidateAsync(request, cancellationToken);
 
         if (await _store.CountActivationsAsync(cancellationToken) >= _options.MaxActivationsPerTenant)
@@ -144,6 +145,8 @@ public sealed class FlowOperationsService
         }
 
         await _auth.RequireAsync(Permission.WorkflowPublish, ativacao.OrganizationId, "workflows.activation.update", id, cancellationToken, WorkflowsAuthorizer.ActivationResource);
+        await RequireWithinAsync(ativacao.OrganizationId, ativacao.BusinessUnitId, "workflows.activation.update", id, cancellationToken); // a abrangência ATUAL do recurso
+        await RequireWithinAsync(ativacao.OrganizationId, request.BusinessUnitId, "workflows.activation.update", id, cancellationToken); // e a RESULTANTE da alteração (não se move uma ativação para fora da própria abrangência)
         if (request.OrganizationId != ativacao.OrganizationId)
         {
             throw new WorkflowsValidationException("organizationId: a organização de uma ativação não muda.");
@@ -173,6 +176,7 @@ public sealed class FlowOperationsService
 
         var operacao = enabled ? "workflows.activation.enable" : "workflows.activation.disable";
         await _auth.RequireAsync(Permission.WorkflowPublish, ativacao.OrganizationId, operacao, id, cancellationToken, WorkflowsAuthorizer.ActivationResource);
+        await RequireWithinAsync(ativacao.OrganizationId, ativacao.BusinessUnitId, operacao, id, cancellationToken);
         if (enabled)
         {
             await RequirePublishedAsync(ativacao.WorkflowKey, ativacao.OrganizationId, cancellationToken);
@@ -182,6 +186,21 @@ public sealed class FlowOperationsService
         await _store.SaveAsync(cancellationToken);
         await _auth.WriteAsync(operacao, id, AuditOutcome.Success, cancellationToken, WorkflowsAuthorizer.ActivationResource);
         return FlowActivationView.From(ativacao);
+    }
+
+    /// <summary>
+    /// E06-01: a ATIVAÇÃO é um recurso operacional da unidade (distinto da definição reutilizável do fluxo, que é da organização): quem é restrito por vínculos só cria, lê, altera, liga e desliga as da própria abrangência. Fora dela, a
+    /// operação é negada e auditada. Quem não tem vínculo na organização (usuário antigo, administrador geral) e o contexto de sistema continuam alcançando a organização inteira.
+    /// </summary>
+    private async Task RequireWithinAsync(Guid organizationId, Guid? businessUnitId, string operation, Guid? id, CancellationToken cancellationToken)
+    {
+        if (_auth.Context.IsWithinStructureLinks(organizationId, businessUnitId, null))
+        {
+            return;
+        }
+
+        await _auth.WriteAsync(operation, id, AuditOutcome.Denied, cancellationToken, WorkflowsAuthorizer.ActivationResource);
+        throw new AccessDeniedException(Permission.WorkflowPublish);
     }
 
     private async Task ValidateAsync(FlowActivationRequest request, CancellationToken cancellationToken)

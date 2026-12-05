@@ -134,7 +134,10 @@ public class UserPreferredLocaleTests
     {
         var c = new Cenario();
         var org = c.Organizacoes.Adicionar();
-        c.Holder.Set(new RequestContext(Tenant, "session", new ActorPrincipal(Guid.NewGuid(), Guid.NewGuid(), RolePermissions.Expand(Role.OrganizationAdmin, org).ToArray())));
+        var ator = User.CreateFederated(Tenant, "Ator administrativo", DateTimeOffset.UtcNow);
+        c.Dados.Usuarios.Add(ator);
+        c.Dados.Concessoes.Add(UserOrganizationGrant.Create(Tenant, ator.Id, org, Role.OrganizationAdmin, DateTimeOffset.UtcNow, null));
+        c.Holder.Set(new RequestContext(Tenant, "session", new ActorPrincipal(ator.Id, Guid.NewGuid(), RolePermissions.Expand(Role.OrganizationAdmin, org).ToArray())));
 
         var criado = await c.Servico.CreateAsync(org, "nova@exemplo.com", "Nova", Senhas.Valida, Role.User, "pt-pt");
         var semIdioma = await c.Servico.CreateAsync(org, "sem@exemplo.com", "Sem", Senhas.Valida, Role.User);

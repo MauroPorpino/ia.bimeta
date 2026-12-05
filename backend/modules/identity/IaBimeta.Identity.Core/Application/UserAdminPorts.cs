@@ -65,6 +65,12 @@ public interface IUserAdminStore
     /// <summary>O mesmo, para o tenant informado (autenticação anônima: primeiro acesso).</summary>
     Task<T> RunExclusiveAsync<T>(TenantId tenantId, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// H06-UI-09: guarda a entrada de auditoria da confirmação na MESMA transação da operação (a outbox do Identity): ou a operação e o registro são confirmados juntos, ou nenhum. Só dentro de <see cref="RunExclusiveAsync{T}(Func{CancellationToken, Task{T}}, CancellationToken)"/>;
+    /// fora dela falha fechado. A entrega à trilha é depois, pelo Worker.
+    /// </summary>
+    Task AddPendingAuditAsync(PendingAudit audit, CancellationToken cancellationToken);
+
     Task<SeatUsage> GetSeatUsageAsync(TenantId tenantId, DateTimeOffset now, CancellationToken cancellationToken);
 
     /// <summary>A política de usuários do tenant, lida na MESMA conexão e transação do chamador (quando há trava aberta, sob ela). Sem linha: <see cref="UserPolicy.Legacy"/>.</summary>

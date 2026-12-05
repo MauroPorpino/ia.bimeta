@@ -75,12 +75,14 @@ internal sealed class FlowRuntimeStore : IFlowRuntimeStore
         }
     }
 
-    public async Task<IReadOnlyList<Guid>> ListTenantsWithDueAsync(DateTimeOffset now, int take, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Guid>> ListTenantsWithDueAsync(DateTimeOffset now, int take, CancellationToken cancellationToken, IReadOnlyCollection<Guid>? exclude = null)
     {
+        var fora = exclude is { Count: > 0 } ? exclude.Select(g => new IaBimeta.SharedKernel.TenantId(g)).ToList() : null;
         // Entre tenants: só os identificadores (o tenant de cada instância vem da linha gravada pelo módulo, nunca de payload).
         // O tenant cuja instância espera há MAIS tempo vem primeiro: um tenant barulhento não faz os outros esperarem para sempre.
         var tenants = await _db.Instances.IgnoreQueryFilters().AsNoTracking()
             .Where(i => i.NextRunAt != null && i.NextRunAt <= now && (i.LeaseExpiresAt == null || i.LeaseExpiresAt < now))
+            .Where(i => fora == null || !fora.Contains(i.TenantId))
             .GroupBy(i => i.TenantId)
             .OrderBy(g => g.Min(i => i.NextRunAt))
             .Select(g => g.Key)

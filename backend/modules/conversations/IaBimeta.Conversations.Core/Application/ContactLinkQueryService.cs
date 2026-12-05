@@ -12,9 +12,9 @@ public interface IContactLinkReader
     Task<(bool Resolved, bool Shared)> GetLinkStateAsync(Guid connectionId, Guid organizationId, string customerRef, CancellationToken cancellationToken);
 
     /// <summary>As sessões da organização dos contatos com vínculo ativo para algum dos clientes na conexão, da mais recente para a mais antiga, UMA A MAIS que <paramref name="take"/> (para saber se há próxima página).</summary>
-    Task<IReadOnlyList<LinkedSessionRow>> ListSessionsAsync(Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, SessionCursor? after, int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<LinkedSessionRow>> ListSessionsAsync(Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, SessionCursor? after, int take, StructureScope? scope, CancellationToken cancellationToken);
 
-    Task<bool> IsSessionLinkedAsync(Guid sessionId, Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, CancellationToken cancellationToken);
+    Task<bool> IsSessionLinkedAsync(Guid sessionId, Guid connectionId, Guid organizationId, IReadOnlyCollection<string> customerRefs, StructureScope? scope, CancellationToken cancellationToken);
 }
 
 public sealed record LinkedSessionRow(Guid SessionId, Guid ContactId, DateTimeOffset CreatedAt, DateTimeOffset LastMessageAt, DateTimeOffset? ClosedAt);
@@ -60,7 +60,7 @@ public sealed class ContactLinkQueryService : IContactLinkQueries
         }
 
         var (resolvido, compartilhado) = await _reader.GetLinkStateAsync(sessao.ConnectionId, sessao.OrganizationId, cliente, cancellationToken);
-        var linhas = await _reader.ListSessionsAsync(sessao.ConnectionId, sessao.OrganizationId, new[] { cliente }, apos, take, cancellationToken);
+        var linhas = await _reader.ListSessionsAsync(sessao.ConnectionId, sessao.OrganizationId, new[] { cliente }, apos, take, StructureScope.Of(_context.GetRequired()), cancellationToken);
         var pagina = linhas.Take(take).Select(l => new CustomerSessionRef(l.SessionId, l.ContactId, l.CreatedAt, l.LastMessageAt, l.ClosedAt)).ToList();
         var proximo = linhas.Count > take ? CursorCodec.Encode(new SessionCursor(pagina[^1].LastMessageAt, pagina[^1].SessionId)) : null;
         return new CustomerSessionPage(resolvido, compartilhado, pagina, proximo);
@@ -69,7 +69,7 @@ public sealed class ContactLinkQueryService : IContactLinkQueries
     public async Task<bool> IsSessionOfGrantedCustomerAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
         await AuthorizeAsync(cancellationToken) is { } sessao
         && sessao.CustomerRefs.Count > 0
-        && await _reader.IsSessionLinkedAsync(sessionId, sessao.ConnectionId, sessao.OrganizationId, sessao.CustomerRefs, cancellationToken);
+        && await _reader.IsSessionLinkedAsync(sessionId, sessao.ConnectionId, sessao.OrganizationId, sessao.CustomerRefs, StructureScope.Of(_context.GetRequired()), cancellationToken);
 
     public async Task<IReadOnlyList<Guid>> ListSessionIdsOfGrantedCustomersAsync(int take, CancellationToken cancellationToken = default)
     {
@@ -78,7 +78,7 @@ public sealed class ContactLinkQueryService : IContactLinkQueries
             return Array.Empty<Guid>();
         }
 
-        var linhas = await _reader.ListSessionsAsync(sessao.ConnectionId, sessao.OrganizationId, sessao.CustomerRefs, null, take, cancellationToken);
+        var linhas = await _reader.ListSessionsAsync(sessao.ConnectionId, sessao.OrganizationId, sessao.CustomerRefs, null, take, StructureScope.Of(_context.GetRequired()), cancellationToken);
         return linhas.Take(take).Select(l => l.SessionId).ToList();
     }
 

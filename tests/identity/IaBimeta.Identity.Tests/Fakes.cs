@@ -362,6 +362,14 @@ internal sealed class AdminEmMemoria : IUserAdminStore
 
     public Task<T> RunExclusiveAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken) => action(cancellationToken);
 
+    public List<PendingAudit> PendingAudits { get; } = new();
+
+    public Task AddPendingAuditAsync(PendingAudit audit, CancellationToken cancellationToken)
+    {
+        PendingAudits.Add(audit);
+        return Task.CompletedTask;
+    }
+
     /// <summary>Roda ao ENTRAR na seção exclusiva (depois de a trava ser obtida): permite ao teste fazer o tempo passar enquanto a requisição "esperava" a trava.</summary>
     public Func<Task>? AoEntrarNaTrava { get; set; }
 

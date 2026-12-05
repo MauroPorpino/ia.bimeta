@@ -16,6 +16,10 @@ public static class ChannelEventTypes
 }
 
 /// <summary>Uma mensagem do cliente, já autenticada e atribuída a uma instância do tenant (o Receiver conferiu conta, número e situação). Carrega o texto do cliente: vive no Inbox só pelo tempo da retenção.</summary>
+/// <remarks>
+/// R8-01: <c>ReceiptSnapshot</c> é a EVIDÊNCIA durável da ordem da recepção: o snapshot transacional do PostgreSQL (<c>pg_current_snapshot()</c>) tomado pelo Receiver logo depois de autenticar o webhook. O Conversations (por meio do Tenancy) julga a
+/// elegibilidade comparando-o com as transações de restauração de estrutura que de fato alteraram o contexto da sessão: nenhuma trava, nenhuma espera, nenhuma decisão do Receiver. Opcional e aditivo: evento gravado antes não o tem.
+/// </remarks>
 public sealed record ProviderMessageReceivedV1(
     Guid ChannelInstanceId,
     string ProviderMessageId,
@@ -24,7 +28,8 @@ public sealed record ProviderMessageReceivedV1(
     DateTimeOffset ProviderTimestamp,
     ProviderMessageKind Kind,
     string? Text,
-    IReadOnlyDictionary<string, string>? ChannelData);
+    IReadOnlyDictionary<string, string>? ChannelData,
+    string? ReceiptSnapshot = null);
 
 /// <summary>
 /// Pede o download do arquivo da mensagem de mídia já registrada no Conversations (ADR 0028). Só identificadores: o identificador da mídia no provedor, o tipo e os limites vêm do plano do Conversations na hora de

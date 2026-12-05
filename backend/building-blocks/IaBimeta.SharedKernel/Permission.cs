@@ -145,4 +145,18 @@ public enum Permission
 
     /// <summary>Executar o teste de GERAÇÃO de IA com mensagem sintética (pode gerar cobrança no provedor comercial). Distinta de propósito do teste de conectividade.</summary>
     AiGenerationTest = 44,
+
+    // ---- Estrutura empresarial (Etapa 06). ----
+
+    /// <summary>Ativar e desativar organizações, unidades e setores (com motivo). Com escopo de organização: vale para a organização e suas estruturas; nunca ascendente.</summary>
+    StructureStatusManage = 45,
+
+    // ---- Supervisão de filas (Etapa 06, H06-FUN-01). ----
+
+    /// <summary>
+    /// Supervisionar as filas de uma organização SÓ PARA LEITURA: consultar o conteúdo dos atendimentos (conversa, mensagens e anexos) das filas em que o usuário não tem restrição de participação, dentro da abrangência empresarial dele. Não
+    /// opera, não transfere, não gere filas nem substitui <see cref="QueueManage"/>. Exige também <see cref="QueueRead"/>. Se o usuário participa de alguma fila da organização, a leitura fica restrita às filas dele (restrição explícita prevalece). Nunca
+    /// entra em <c>EmbeddedSessionPolicy.AllowedPermissions</c>.
+    /// </summary>
+    QueueSupervise = 46,
 }

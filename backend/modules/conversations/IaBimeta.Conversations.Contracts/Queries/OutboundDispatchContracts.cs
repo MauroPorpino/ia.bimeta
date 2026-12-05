@@ -23,6 +23,7 @@ public interface IOutboundDispatchQueries
 /// (<see cref="Kind"/> de mídia) é a de um arquivo que já não existe: o Sender não a envia.</param>
 /// <param name="Kind">O tipo da mensagem (texto, imagem, áudio ou documento).</param>
 /// <param name="ReplyKind">Só nas respostas da IA: gerada pelo modelo ou determinística (aviso, texto aprovado). Permite ao Sender suprimir a resposta GERADA que pertence ao período em que a IA do tenant está desativada.</param>
+/// <param name="OrganizationId">Etapa 06: onde a sessão está (organização de origem, unidade e setor). Permite ao Sender respeitar o bloqueio operacional de estruturas inativas (decisão 08). Nulos em quem não os conhece (testes isolados).</param>
 public sealed record OutboundDispatchView(
     Guid MessageId,
     Guid SessionId,
@@ -34,7 +35,10 @@ public sealed record OutboundDispatchView(
     ChannelData? ChannelData = null,
     OutboundAttachmentInfo? Attachment = null,
     MessageKind Kind = MessageKind.Text,
-    ReplyKind? ReplyKind = null);
+    ReplyKind? ReplyKind = null,
+    Guid? OrganizationId = null,
+    Guid? BusinessUnitId = null,
+    Guid? DepartmentId = null);
 
 /// <summary>
 /// A leitura do CONTEÚDO do arquivo de uma mensagem de saída, para o Sender subir ao provedor (ADR 0031). Só o contexto de SISTEMA a chama; o tenant é o do contexto confiável; só devolve o arquivo de uma mensagem

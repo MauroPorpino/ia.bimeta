@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ApiClient } from '../api/client';
 import type { CurrentUser, IssuedToken, OrganizationSummary, PermissionCatalog, UserPage, UserUsage } from '../api/types';
-import { PERFIS, ROTULO_SITUACAO, SITUACOES_DO_FILTRO, mensagemDeErroDeUsuario, organizacoesCom, perfisDoUsuario, pode, rotuloDoPerfil } from '../usuarios';
+import { PERFIS, ROTULO_SITUACAO, completarCatalogo, SITUACOES_DO_FILTRO, mensagemDeErroDeUsuario, organizacoesCom, perfisDoUsuario, pode, rotuloDoPerfil } from '../usuarios';
 import { NovoUsuario } from './NovoUsuario';
 import { TokenEmitido } from './TokenEmitido';
 import { UsuarioDetalhe } from './UsuarioDetalhe';
@@ -71,7 +71,7 @@ export function UsuariosConfig({ api, me }: Props) {
     let vivo = true;
     api
       .catalogoDePermissoes()
-      .then((lido) => vivo && setCatalogo(lido))
+      .then((lido) => vivo && setCatalogo(completarCatalogo(lido)))
       .catch(() => undefined);
     api
       .listarOrganizacoes()
@@ -129,14 +129,30 @@ export function UsuariosConfig({ api, me }: Props) {
     <div className="config-usuarios">
       <UsoDeUsuarios uso={uso} erro={erroDoUso} />
 
-      <div className="integracoes-corpo">
+      {/* H06-UI-03: sem usuário selecionado a listagem usa a largura toda; com seleção, lista e detalhe se dividem sem cortar a coluna Perfil. */}
+      <div className={`integracoes-corpo corpo-usuarios${selecionado === null ? ' sem-selecao' : ''}`}>
         <section className="integracoes-lista" aria-label="Usuários">
           <h2>Usuários</h2>
           <div className="acoes">
             {pode(me, 'UserManage') && (
-              <button type="button" className="btn btn-primario" disabled={!podeCadastrar} onClick={() => setCadastrando(true)}>
-                Cadastrar usuário
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-primario"
+                  disabled={!podeCadastrar}
+                  aria-describedby={podeCadastrar ? undefined : 'motivo-cadastrar-usuario'}
+                  title={podeCadastrar ? undefined : 'Você não tem autorização para cadastrar usuários em nenhuma organização.'}
+                  onClick={() => setCadastrando(true)}
+                >
+                  Cadastrar usuário
+                </button>
+                {/* H06-UI-05: indisponível por AUTORIZAÇÃO individual (não por falta de vaga contratual): o motivo aparece junto da ação. */}
+                {!podeCadastrar && (
+                  <span id="motivo-cadastrar-usuario" className="discreto">
+                    Indisponível: seu perfil não tem autorização para cadastrar usuários. Existir vaga contratual não concede essa autorização.
+                  </span>
+                )}
+              </>
             )}
           </div>
 
@@ -194,7 +210,8 @@ export function UsuariosConfig({ api, me }: Props) {
           {pagina === null && !erroDaLista && <p className="discreto">Carregando...</p>}
           {pagina?.items.length === 0 && <p className="discreto">Nenhum usuário encontrado.</p>}
           {pagina && pagina.items.length > 0 && (
-            <table className="tabela-execucoes">
+            <div className="tabela-rolavel">
+            <table className="tabela-execucoes tabela-usuarios">
               <thead>
                 <tr>
                   <th>Nome</th>
@@ -222,6 +239,7 @@ export function UsuariosConfig({ api, me }: Props) {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
           {pagina && (
             <nav className="paginacao" aria-label="Paginação">

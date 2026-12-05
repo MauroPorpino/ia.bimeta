@@ -72,6 +72,9 @@ public class DelegatedContractsShapeTests
             {
                 ("Applied", 1), ("AlreadyApplied", 2), ("OperationIdReused", 3), ("SessionNotFound", 4), ("SessionClosed", 5), ("HandlingChanged", 6),
                 ("StaleState", 7), ("FencedOut", 8), ("ContentRejected", 9), ("AuthorNotFound", 10),
+
+                // DE-E06-020 (01/12/2026): acréscimo ADITIVO (valor novo ao fim; nenhum existente alterado ou renumerado) para o contexto operacional inativo.
+                ("StructureNotOperational", 11),
             },
             Valores<RegisterHumanReplyOutcome>());
         Assert.Equal(new[] { ("Current", 1), ("Overtaken", 2) }, Valores<FenceObservation>());
@@ -103,6 +106,9 @@ public class DelegatedContractsShapeTests
             {
                 ("Applied", 1), ("AlreadyApplied", 2), ("AlreadyClosed", 3), ("HandlingChanged", 4), ("StaleState", 5), ("FencedOut", 6),
                 ("SessionNotFound", 7), ("OperationIdReused", 8),
+
+                // R4-01 (01/12/2026): acréscimo ADITIVO (valor novo ao fim) para o contexto operacional inativo.
+                ("StructureNotOperational", 9),
             },
             Valores<CloseSessionDelegatedOutcome>());
         Assert.Equal(new[] { "StateVersionAfter", "LastMessageSeq", "Reason" }, ComPadrao(typeof(CloseSessionDelegatedResult)));
@@ -152,10 +158,15 @@ public class DelegatedContractsShapeTests
     {
         var evento = Parametros(typeof(IngestInboundMessageCommand));
 
-        // A1 acrescentou ChannelData; A2, depois dele, o modo de associação; o ADR 0028, depois, a mídia (Attachment). Os três são opcionais e vêm no fim.
-        Assert.Equal(("ChannelData", "ChannelData"), evento[^3]);
-        Assert.Equal(("AssociationMode", "AssociationMode"), evento[^2]);
-        Assert.Equal(("InboundAttachment", "Attachment"), evento[^1]);
+        // A1 acrescentou ChannelData; A2, depois dele, o modo de associação; o ADR 0028, depois, a mídia (Attachment); o R6-01, por último, o instante de recepção do Receiver e a marca de alteração de estrutura em curso.
+        // Todos são opcionais e vêm no fim, nesta ordem.
+        Assert.Equal(("ChannelData", "ChannelData"), evento[^5]);
+        Assert.Equal(("AssociationMode", "AssociationMode"), evento[^4]);
+        Assert.Equal(("InboundAttachment", "Attachment"), evento[^3]);
+        Assert.Equal(("DateTimeOffset?", "ReceivedAt"), evento[^2]);
+        Assert.Equal(("String", "ReceiptSnapshot"), evento[^1]);
+        Assert.Contains("ReceivedAt", ComPadrao(typeof(IngestInboundMessageCommand)));
+        Assert.Contains("ReceiptSnapshot", ComPadrao(typeof(IngestInboundMessageCommand)));
         Assert.Contains("Attachment", ComPadrao(typeof(IngestInboundMessageCommand)));
         Assert.Contains("ChannelData", ComPadrao(typeof(IngestInboundMessageCommand)));
         Assert.Contains("AssociationMode", ComPadrao(typeof(IngestInboundMessageCommand)));

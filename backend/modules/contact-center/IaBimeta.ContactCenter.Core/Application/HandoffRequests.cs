@@ -103,6 +103,7 @@ public sealed class HandoffRequests : IHandoffRequests
         public const string TargetNotQueueMember = "target-not-queue-member";
         public const string UnitNotAuthorizedForChannel = "unit-not-authorized-for-channel";
         public const string TargetUnitNotAllowed = "target-unit-not-allowed";
+        public const string StructureNotOperational = "structure-not-operational";
         public const string NoRoute = "no-route";
         public const string AgentAtCapacity = "agent-at-capacity";
         public const string AlreadyHandledByHuman = "already-handled-by-human";
@@ -153,6 +154,7 @@ public sealed class HandoffRequests : IHandoffRequests
         ContactCenterRule.TargetNotQueueMember => Refuse(RequestHandoffOutcome.NotRoutable, retryable: false, Codes.TargetNotQueueMember),
         ContactCenterRule.UnitNotAuthorizedForChannel => Refuse(RequestHandoffOutcome.NotRoutable, retryable: false, Codes.UnitNotAuthorizedForChannel),
         ContactCenterRule.TargetUnitNotAllowed => Refuse(RequestHandoffOutcome.NotRoutable, retryable: false, Codes.TargetUnitNotAllowed),
+        ContactCenterRule.StructureNotOperational => Refuse(RequestHandoffOutcome.NotRoutable, retryable: false, Codes.StructureNotOperational),
         ContactCenterRule.NoRoute => Refuse(RequestHandoffOutcome.NotRoutable, retryable: false, Codes.NoRoute),
 
         // A conversa mudou durante o pedido: o ContactCenter manda reler e pedir de novo.

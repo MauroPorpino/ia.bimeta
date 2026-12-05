@@ -53,6 +53,10 @@ public sealed class IdentityDbContext : DbContext
 
     public DbSet<PendingAudit> AuditOutbox => Set<PendingAudit>();
 
+    public DbSet<UserStructureLink> StructureLinks => Set<UserStructureLink>();
+
+    public DbSet<StructureMapping> StructureMappings => Set<StructureMapping>();
+
     // O EF reavalia esta propriedade a cada execução de consulta (membro do DbContext no filtro global).
     private TenantId TenantAtual => _tenantDaAutenticacao ?? _contexto.GetRequired().TenantId;
 
@@ -75,6 +79,8 @@ public sealed class IdentityDbContext : DbContext
         modelBuilder.ApplyConfiguration(new ExternalIdentityConfiguration());
         modelBuilder.ApplyConfiguration(new SessionCustomerGrantConfiguration());
         modelBuilder.ApplyConfiguration(new PendingAuditConfiguration());
+        modelBuilder.ApplyConfiguration(new UserStructureLinkConfiguration());
+        modelBuilder.ApplyConfiguration(new StructureMappingConfiguration());
 
         modelBuilder.Entity<LoginThrottle>().HasQueryFilter(t => t.TenantId == TenantAtual);
         modelBuilder.Entity<User>().HasQueryFilter(u => u.TenantId == TenantAtual);
@@ -88,6 +94,8 @@ public sealed class IdentityDbContext : DbContext
         modelBuilder.Entity<ExternalIdentity>().HasQueryFilter(i => i.TenantId == TenantAtual);
         modelBuilder.Entity<SessionCustomerGrant>().HasQueryFilter(g => g.TenantId == TenantAtual);
         modelBuilder.Entity<PendingAudit>().HasQueryFilter(a => a.TenantId == TenantAtual);
+        modelBuilder.Entity<UserStructureLink>().HasQueryFilter(l => l.TenantId == TenantAtual);
+        modelBuilder.Entity<StructureMapping>().HasQueryFilter(m => m.TenantId == TenantAtual);
     }
 
     /// <summary>

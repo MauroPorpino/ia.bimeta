@@ -125,7 +125,12 @@ public sealed class PostgresFixture : IAsyncLifetime
         colecao.AddAudit(_ => ConnectionString);
         // O Motor de Integração (ADR 0035): o transporte de saída é o ERP SIMULADO (nenhuma rede); o resto do motor é o real.
         colecao.AddSingleton<IaBimeta.Capabilities.Infrastructure.Outbound.IOutboundHttp>(Erp);
-        colecao.AddCapabilities(_ => ConnectionString);
+        // Chave SINTÉTICA de teste dos segredos do Capabilities (E06-04: a escrita pendente de confirmação guarda os parâmetros cifrados e, sem chave, nada é aceito). Nenhum segredo real.
+        colecao.AddCapabilities(_ => ConnectionString, configureSecrets: segredos =>
+        {
+            segredos.ActiveKeyId = "teste-k1";
+            segredos.Keys["teste-k1"] = Convert.ToBase64String(Enumerable.Range(0, 32).Select(i => (byte)(i * 5 + 11)).ToArray());
+        });
         // O Chatbot Visual (ADR 0037 e 0038): desligado em todas as composições, exceto na dos FLUXOS (runtime ligado, chave de cifra de teste, transferência pelo adaptador do host sobre o ContactCenter).
         // Nas demais, o roteador é o dublê "sempre o agente": a prova de que desligado preserva o comportamento.
         if (fluxos)
@@ -538,6 +543,19 @@ public sealed class PostgresFixture : IAsyncLifetime
         return new UsuarioCriado(criado.Id, criado.Email, senha, tenant.Slug);
     }
 
+
+    /// <summary>
+    /// Um ator administrativo EXTERNO que EXISTE e tem a autoridade PERSISTIDA (E06-03: a autoridade de quem administra é relida dentro da trava): um usuário federado ativo com a concessão de administrador do tenant. Não conta como
+    /// administrador usável (federado) nem ocupa vaga, então serve de ator sem ser o alvo nem alterar as contagens.
+    /// </summary>
+    public async Task<RequestContext> CriarGestorExternoAsync(TenantInfo tenant)
+    {
+        await using var escopo = NovoEscopo(Contexto(tenant));
+        var ator = IaBimeta.Identity.Domain.User.CreateFederated(tenant.TenantId, "Gestor externo", DateTimeOffset.UtcNow);
+        var concessao = IaBimeta.Identity.Domain.UserOrganizationGrant.Create(tenant.TenantId, ator.Id, null, IaBimeta.Identity.Domain.Role.OrganizationAdmin, DateTimeOffset.UtcNow, null);
+        await escopo.ServiceProvider.GetRequiredService<IUserRepository>().AddAsync(ator, concessao, default);
+        return ContextoDeUsuario(tenant, ator.Id, IaBimeta.Identity.Application.RolePermissions.Expand(IaBimeta.Identity.Domain.Role.OrganizationAdmin, null).ToArray());
+    }
     /// <summary>Cria o administrador do tenant, com concessão de escopo do tenant, pelo mesmo caminho do seed.</summary>
     public async Task<UsuarioCriado> CriarAdministradorDoTenantAsync(TenantInfo tenant, string? email = null, string senha = PasswordPadrao)
     {

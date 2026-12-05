@@ -57,6 +57,9 @@ public enum CloseSessionDelegatedOutcome
 
     /// <summary>O mesmo <c>OperationId</c> com outro efeito (outra sessão, autor, motivo ou base): recusado, sem expor os dados originais.</summary>
     OperationIdReused = 8,
+
+    /// <summary>R4-01: o contexto operacional da sessão está inativo ou fora da abrangência: nada foi encerrado (o encerramento por atendente é operação nova de atendimento). A idempotência de efeito já aplicado é avaliada antes.</summary>
+    StructureNotOperational = 9,
 }
 
 /// <summary>

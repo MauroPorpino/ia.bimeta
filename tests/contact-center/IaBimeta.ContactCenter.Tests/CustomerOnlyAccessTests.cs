@@ -83,4 +83,47 @@ public sealed class CustomerOnlyAccessTests
         // E quem tem papel na fila continua vendo pelo papel, com ou sem a bandeira.
         Assert.True(new QueueAccess(Contexto(false, OrgA), fila, QueueMemberRole.Agent).CanSee(item));
     }
+
+    private static RequestContext ContextoComVinculos(Guid organizacao, params StructureLink[] vinculos)
+    {
+        var principal = new ActorPrincipal(Guid.NewGuid(), Guid.NewGuid(), [], new EmbeddedScope(organizacao, true), vinculos);
+        var ctor = typeof(RequestContext).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, new[] { typeof(TenantId), typeof(string), typeof(ActorPrincipal) })!;
+        return (RequestContext)ctor.Invoke(new object?[] { Tenant, "teste", principal });
+    }
+
+    private static QueueItem ItemEm(ServiceQueue fila, Guid organizacao, Guid? unidade, Guid? setor) =>
+        QueueItem.Enter(Tenant, Guid.NewGuid(), organizacao, unidade, setor, fila.Id, Guid.NewGuid(), null, "teste", Agora);
+
+    [Fact]
+    public void E06_01_a_autorizacao_por_cliente_nao_amplia_a_abrangencia_estrutural_do_usuario_em_defesa_em_profundidade()
+    {
+        var unidadeA = Guid.NewGuid();
+        var unidadeB = Guid.NewGuid();
+        var setorA1 = Guid.NewGuid();
+        var setorA2 = Guid.NewGuid();
+        var fila = Fila(OrgA);
+        var doA = ItemEm(fila, OrgA, unidadeA, setorA1);
+        var doB = ItemEm(fila, OrgA, unidadeB, null);
+        var doOutroSetor = ItemEm(fila, OrgA, unidadeA, setorA2);
+
+        // Vínculo à unidade A: o cliente autorizado alcança só o que está na abrangência do usuário.
+        var naUnidadeA = new QueueAccess(ContextoComVinculos(OrgA, new StructureLink(OrgA, unidadeA, null)), fila, null, GrantedCustomerSession: true);
+        Assert.True(naUnidadeA.CanSee(doA));
+        Assert.True(naUnidadeA.CanSee(doOutroSetor));
+        Assert.True(naUnidadeA.CanReadConversation(doA, QueueItemStatus.Assigned, Guid.NewGuid()));
+        Assert.False(naUnidadeA.CanSee(doB));
+        Assert.False(naUnidadeA.CanReadConversation(doB, QueueItemStatus.Waiting, null)); // leitura do conteúdo pela sobrecarga por estado
+        Assert.False(naUnidadeA.CanReadConversation(doB));
+
+        // Vínculo unidade + setor: só aquele setor, nunca a unidade inteira (E06-02).
+        var soNoSetor = new QueueAccess(ContextoComVinculos(OrgA, new StructureLink(OrgA, unidadeA, setorA1)), fila, null, GrantedCustomerSession: true);
+        Assert.True(soNoSetor.CanSee(doA));
+        Assert.False(soNoSetor.CanSee(doOutroSetor));
+        Assert.False(soNoSetor.CanSee(doB));
+
+        // Sem vínculo (usuário antigo): a organização da conexão inteira, como antes.
+        var semVinculo = new QueueAccess(ContextoComVinculos(OrgA), fila, null, GrantedCustomerSession: true);
+        Assert.True(semVinculo.CanSee(doA));
+        Assert.True(semVinculo.CanSee(doB));
+    }
 }

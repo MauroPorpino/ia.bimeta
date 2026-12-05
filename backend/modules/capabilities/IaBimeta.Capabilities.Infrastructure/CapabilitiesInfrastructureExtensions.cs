@@ -3,6 +3,7 @@ using IaBimeta.Capabilities.Contracts;
 using IaBimeta.Capabilities.Contracts.Ports;
 using IaBimeta.Capabilities.Domain;
 using IaBimeta.Capabilities.Infrastructure.Outbound;
+using IaBimeta.SharedKernel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -60,7 +61,7 @@ public static class CapabilitiesInfrastructureExtensions
             p.GetRequiredService<CapabilitiesAuthorizer>(), p.GetRequiredService<IDefinitionStore>(), p.GetRequiredService<IConnectionStore>(), p.GetRequiredService<CapabilitiesOptions>(), p.GetRequiredService<TimeProvider>()));
         services.AddScoped(p => new CapabilityExecutionService(
             p.GetRequiredService<CapabilitiesAuthorizer>(), p.GetRequiredService<IDefinitionStore>(), p.GetRequiredService<IConnectionStore>(), p.GetRequiredService<IExecutionStore>(),
-            p.GetRequiredService<ISecretProtector>(), p.GetRequiredService<IConnectorRegistry>(), p.GetRequiredService<CapabilitiesOptions>(), p.GetRequiredService<TimeProvider>()));
+            p.GetRequiredService<ISecretProtector>(), p.GetRequiredService<IConnectorRegistry>(), p.GetRequiredService<CapabilitiesOptions>(), p.GetRequiredService<TimeProvider>(), p.GetService<IStructureOperationGate>()));
         services.AddScoped(p => new ExecutionHistoryService(p.GetRequiredService<CapabilitiesAuthorizer>(), p.GetRequiredService<IExecutionStore>(), p.GetRequiredService<TimeProvider>()));
 
         // O ponto de entrada para quem usa o motor (Agents, chatbot, workflows, assistente interno): só os Contracts.

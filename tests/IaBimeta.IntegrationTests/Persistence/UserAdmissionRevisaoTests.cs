@@ -204,7 +204,7 @@ public sealed class UserAdmissionRevisaoTests(PostgresFixture banco)
         var login = await escopoLogin.ServiceProvider.GetRequiredService<AuthenticationService>().LoginAsync(c.Admin.TenantSlug, c.Admin.Email, c.Admin.Senha);
         Assert.NotNull(await escopoLogin.ServiceProvider.GetRequiredService<SessionAuthenticator>().AuthenticateAsync(login.Token));
 
-        var recusa = await TentarAsync(ComoGestorExterno(c.Tenant), sp => sp.GetRequiredService<UserAdminService>().DeactivateAsync(c.Admin.Id));
+        var recusa = await TentarAsync(await banco.CriarGestorExternoAsync(c.Tenant), sp => sp.GetRequiredService<UserAdminService>().DeactivateAsync(c.Admin.Id));
 
         Assert.IsType<LastAdministratorException>(recusa.Erro);
         await using var depois = banco.NovoEscopo();

@@ -271,6 +271,17 @@ describe('Configurações → Usuários: cadastro e token único', () => {
   });
 });
 
+/** H06-UI-09: as operações sensíveis pedem o marcador "Confirmo" e, onde a decisão exige, o motivo. */
+async function confirmarSensivel(u: ReturnType<typeof userEvent.setup>, rotulo: string, motivo = 'outro') {
+  const dialogo = await screen.findByRole('dialog');
+  const campo = within(dialogo).queryByLabelText('Motivo (obrigatório)');
+  if (campo) {
+    await u.selectOptions(campo, motivo);
+  }
+  await u.click(within(dialogo).getByRole('checkbox', { name: 'Confirmo esta operação.' }));
+  await u.click(within(dialogo).getByRole('button', { name: rotulo }));
+}
+
 describe('Configurações → Usuários: detalhe e ações', () => {
   async function abrir(u: ReturnType<typeof userEvent.setup>) {
     await u.click(await screen.findByRole('button', { name: 'Abrir Paulo Prado' }));
@@ -292,10 +303,13 @@ describe('Configurações → Usuários: detalhe e ações', () => {
     expect(chamadasDe(f, 'POST /users/u0000000-0000-4000-8000-000000000001/deactivate')).toHaveLength(0);
 
     await u.click(screen.getByRole('button', { name: 'Desativar' }));
-    await u.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Desativar' }));
+    // Sem motivo e sem o "Confirmo", o botão do diálogo fica desabilitado (a decisão exige os dois).
+    expect((within(await screen.findByRole('dialog')).getByRole('button', { name: 'Desativar' }) as HTMLButtonElement).disabled).toBe(true);
+    await confirmarSensivel(u, 'Desativar', 'saiu-da-empresa');
 
     await screen.findByText('Usuário desativado.');
     expect(chamadasDe(f, 'POST /users/u0000000-0000-4000-8000-000000000001/deactivate')).toHaveLength(1);
+    expect(chamadasDe(f, 'POST /users/u0000000-0000-4000-8000-000000000001/deactivate')[0]!.corpo).toEqual({ confirmed: true, reason: 'saiu-da-empresa' });
   });
 
   it('último administrador: 409 mostra a mensagem específica', async () => {
@@ -306,7 +320,7 @@ describe('Configurações → Usuários: detalhe e ações', () => {
     const u = userEvent.setup();
     await abrir(u);
     await u.click(await screen.findByRole('button', { name: 'Desativar' }));
-    await u.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Desativar' }));
+    await confirmarSensivel(u, 'Desativar');
 
     expect((await screen.findAllByRole('alert')).some((a) => /sem administrador ativo/.test(a.textContent ?? ''))).toBe(true);
   });
@@ -382,6 +396,7 @@ describe('Configurações → Usuários: detalhe e ações', () => {
     expect(screen.queryByText(TOKEN)).toBeNull();
 
     await u.click(screen.getByRole('button', { name: 'Revogar sessões' }));
+    await confirmarSensivel(u, 'Revogar sessões');
     await screen.findByText('2 sessões revogadas.');
     expect(chamadasDe(f, `POST /organizations/${ORG}/users/${id}/sessions/revoke`)).toHaveLength(1);
   });
@@ -412,11 +427,12 @@ describe('Configurações → Usuários: detalhe e ações', () => {
 
     await u.selectOptions(await screen.findByLabelText('Perfil em Matriz'), 'Manager');
     await u.click(screen.getByRole('button', { name: 'Alterar perfil em Matriz' }));
+    await confirmarSensivel(u, 'Confirmar perfil', 'mudanca-de-funcao');
     await screen.findByText('Perfil alterado.');
-    expect(chamadasDe(f, `PUT /organizations/${ORG}/users/${id}/role`)[0]!.corpo).toEqual({ role: 'Manager' });
+    expect(chamadasDe(f, `PUT /organizations/${ORG}/users/${id}/role`)[0]!.corpo).toEqual({ role: 'Manager', confirmed: true, reason: 'mudanca-de-funcao' });
 
     await u.click(screen.getByRole('button', { name: 'Retirar vínculo com Matriz' }));
-    await u.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Retirar vínculo' }));
+    await confirmarSensivel(u, 'Retirar vínculo');
     await screen.findByText('Vínculo retirado.');
     expect(chamadasDe(f, `DELETE /organizations/${ORG}/users/${id}/role`)).toHaveLength(1);
   });
@@ -457,18 +473,23 @@ describe('Configurações → Usuários: permissões do usuário', () => {
     expect(within(secao).queryByText('Fantasma')).toBeNull();
 
     await u.click(within(secao).getByRole('button', { name: 'Retirar Ver filas (Matriz)' }));
+    await confirmarSensivel(u, 'Confirmar alteração');
     await screen.findByText('Permissão atualizada.');
-    expect(chamadasDe(f, `PUT /users/${id}/permissions`)[0]!.corpo).toEqual({ organizationId: ORG, permission: 'QueueRead', effect: 'Deny' });
+    expect(chamadasDe(f, `PUT /users/${id}/permissions`)[0]!.corpo).toEqual({ organizationId: ORG, permission: 'QueueRead', effect: 'Deny', confirmed: true, reason: 'outro' });
 
     await u.click(within(secao).getByRole('button', { name: 'Remover personalização de Ver usuários (Matriz)' }));
+    await confirmarSensivel(u, 'Remover personalização');
     await waitFor(() => expect(chamadasDe(f, `DELETE /users/${id}/permissions`)).toHaveLength(1));
     const remocao = chamadasDe(f, `DELETE /users/${id}/permissions`)[0]!.consulta;
     expect(remocao.get('permission')).toBe('UserRead');
     expect(remocao.get('organizationId')).toBe(ORG);
+    expect(remocao.get('confirmed')).toBe('true');
+    expect(remocao.get('reason')).toBe('outro');
 
     await u.click(within(secao).getByRole('button', { name: 'Restaurar padrão do perfil (Matriz)' }));
+    await confirmarSensivel(u, 'Restaurar padrão');
     await waitFor(() => expect(chamadasDe(f, `POST /users/${id}/permissions/reset`)).toHaveLength(1));
-    expect(chamadasDe(f, `POST /users/${id}/permissions/reset`)[0]!.corpo).toEqual({ allScopes: false, organizationId: ORG });
+    expect(chamadasDe(f, `POST /users/${id}/permissions/reset`)[0]!.corpo).toEqual({ allScopes: false, organizationId: ORG, confirmed: true, reason: 'outro' });
   });
 
   it('permissão não efetiva oferece "Conceder" (Grant)', async () => {
@@ -482,8 +503,9 @@ describe('Configurações → Usuários: permissões do usuário', () => {
     expect(within(secao).getByText('Personalizada: retirada')).toBeTruthy();
     expect(within(secao).getByText('Não efetiva')).toBeTruthy();
     await u.click(within(secao).getByRole('button', { name: 'Conceder Ver filas (Matriz)' }));
+    await confirmarSensivel(u, 'Confirmar alteração');
     await waitFor(() => expect(chamadasDe(f, `PUT /users/${id}/permissions`)).toHaveLength(1));
-    expect(chamadasDe(f, `PUT /users/${id}/permissions`)[0]!.corpo).toEqual({ organizationId: ORG, permission: 'QueueRead', effect: 'Grant' });
+    expect(chamadasDe(f, `PUT /users/${id}/permissions`)[0]!.corpo).toEqual({ organizationId: ORG, permission: 'QueueRead', effect: 'Grant', confirmed: true, reason: 'outro' });
   });
 
   it('lista as permissões que o perfil NÃO dá e permite a concessão inédita, distinguindo as cinco situações', async () => {
@@ -511,8 +533,9 @@ describe('Configurações → Usuários: permissões do usuário', () => {
     expect(within(secao).getAllByText('Não efetiva')).toHaveLength(2);
 
     await u.click(within(secao).getByRole('button', { name: 'Conceder Gerir usuários (Matriz)' }));
+    await confirmarSensivel(u, 'Confirmar alteração');
     await waitFor(() => expect(chamadasDe(f, `PUT /users/${id}/permissions`)).toHaveLength(1));
-    expect(chamadasDe(f, `PUT /users/${id}/permissions`)[0]!.corpo).toEqual({ organizationId: ORG, permission: 'UserManage', effect: 'Grant' });
+    expect(chamadasDe(f, `PUT /users/${id}/permissions`)[0]!.corpo).toEqual({ organizationId: ORG, permission: 'UserManage', effect: 'Grant', confirmed: true, reason: 'outro' });
   });
 
   it('quem não tem a permissão não vê "Conceder" para ela (superior à sua autoridade)', async () => {
@@ -548,6 +571,7 @@ describe('Configurações → Usuários: permissões do usuário', () => {
     const secao = await abrir(u);
 
     await u.click(within(secao).getByRole('button', { name: 'Retirar Ver filas (Matriz)' }));
+    await confirmarSensivel(u, 'Confirmar alteração');
 
     expect((await screen.findAllByRole('alert')).some((a) => /não tem permissão/.test(a.textContent ?? ''))).toBe(true);
   });

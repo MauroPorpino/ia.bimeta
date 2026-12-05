@@ -332,7 +332,7 @@ public class EmbeddedServicesTests
 
         public EmbeddedExchangeService Troca => new(Embedded, Dados, Tenants, Opcoes, Holder, Relogio, Auditoria);
 
-        public SessionAuthenticator Autenticador => new(Dados, Embedded, Tenants, Relogio);
+        public SessionAuthenticator Autenticador => new(Dados, Embedded, Tenants, Relogio, new LeitorDeVinculosVazio());
 
         public IntegrationKey Chave { get; private set; } = null!;
 

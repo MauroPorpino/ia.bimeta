@@ -148,7 +148,7 @@ public sealed class RoutingRuleService
     {
         var contexto = _context.GetRequired();
         var sessao = await _conversations.GetSessionAsync(sessionId, cancellationToken);
-        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId))
+        if (sessao is null || !contexto.IsAllowed(Permission.ConversationRead, sessao.OrganizationId, sessao.BusinessUnitId, sessao.DepartmentId))
         {
             throw new ContactCenterResourceNotFoundException("Conversa");
         }

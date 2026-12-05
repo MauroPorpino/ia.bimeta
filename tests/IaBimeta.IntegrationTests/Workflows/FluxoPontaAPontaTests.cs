@@ -1,4 +1,4 @@
-﻿using IaBimeta.Agents.Domain;
+using IaBimeta.Agents.Domain;
 using IaBimeta.Api.Operations;
 using IaBimeta.Capabilities.Application;
 using IaBimeta.Capabilities.Contracts;
@@ -894,7 +894,7 @@ public sealed class FluxoPontaAPontaTests(PostgresFixture banco)
         var devolvida = Assert.Single(await InstanciasAsync(a));
         Assert.Equal(FlowStatus.Created, devolvida.Status);
         Assert.Null(devolvida.LeaseOwner); // o lease foi solto
-        Assert.Equal(instancia.NextRunAt, devolvida.NextRunAt); // o gatilho antigo continua "devido desde antes"
+        Assert.True(devolvida.NextRunAt > a.Relogio.GetUtcNow()); // R5-04: o próximo olhar é ADIADO (não volta ao topo do lote a cada ciclo); a obsolescência continua decidida pela criação da instância
 
         // Reativada, a instância NÃO roda sozinha.
         a.Avancar(TimeSpan.FromMinutes(3));
@@ -1081,4 +1081,301 @@ public sealed class FluxoPontaAPontaTests(PostgresFixture banco)
         Assert.Equal(HandlingMode.HumanAssisted, (await a.C.SessaoAsync(r.SessionId))!.HandlingMode);
         Assert.Single(await BotAsync(a, r.SessionId));
     }
-}
+
+    // ------------------------------------------------------------ estrutura inativa (Etapa 06, E06-04)
+
+    private static Task MudarEstruturaAsync(CenarioDeAgentes a, IaBimeta.Tenancy.Domain.StructureKind tipo, Guid id, bool ativa) =>
+        a.C.ComoAsync(a.C.ContextoDeSistema, async sp =>
+        {
+            await sp.GetRequiredService<IaBimeta.Tenancy.Application.StructureAdminService>().SetStatusAsync(tipo, id, ativa, "teste de fluxo", true);
+            return 0;
+        });
+
+    private static async Task<(Guid Unidade, Guid Setor, ChannelInstanceId Canal)> UnidadeESetorAsync(CenarioDeAgentes a)
+    {
+        var unidade = await a.C.CriarUnidadeAsync(a.C.OrganizacaoId, "Unidade do fluxo");
+        var setor = await a.C.CriarSetorAsync(unidade, "Setor do fluxo");
+        var canal = await a.C.CriarCanalAsync([unidade], unidade);
+        return (unidade, setor, canal);
+    }
+
+    private static Task<IaBimeta.Conversations.Contracts.Commands.IngestInboundMessageResult> EntrarNaEstruturaAsync(CenarioDeAgentes a, string contato, string texto, Guid unidade, Guid setor, ChannelInstanceId canal) =>
+        a.C.EntrarAsync(contato, texto, quando: a.Relogio.GetUtcNow(), unidade: unidade, setor: setor, canal: canal);
+
+    [Theory]
+    [InlineData(IaBimeta.Tenancy.Domain.StructureKind.BusinessUnit)]
+    [InlineData(IaBimeta.Tenancy.Domain.StructureKind.Department)]
+    public async Task Instancia_estacionada_antes_da_desativacao_da_estrutura_nao_roda_durante_nem_ganha_validade_ao_reativar_e_a_nova_instancia_funciona(IaBimeta.Tenancy.Domain.StructureKind alvo)
+    {
+        var a = await CenarioAsync($"fluxo-estr-{alvo}".ToLowerInvariant(), Menu());
+        var (unidade, setor, canal) = await UnidadeESetorAsync(a);
+        var estrutura = alvo == IaBimeta.Tenancy.Domain.StructureKind.BusinessUnit ? unidade : setor;
+        var r = await EntrarNaEstruturaAsync(a, "5511999990401", "oi", unidade, setor, canal);
+        await a.RelayAsync(); // o roteador cria a instância; o executor AINDA não rodou (o menu está por enviar)
+        var instancia = Assert.Single(await InstanciasAsync(a));
+        Assert.Equal(FlowStatus.Created, instancia.Status);
+
+        // Desativada a estrutura da sessão: a instância é reivindicada mas NÃO roda (nada preparado nem realizado), e o lease é solto.
+        await MudarEstruturaAsync(a, alvo, estrutura, false);
+        var reivindicadas = await a.C.ComoAsync(a.C.ContextoDeSistema, sp => sp.GetRequiredService<IFlowRuntimeStore>().ClaimDueAsync("teste-estrutura", TimeSpan.FromMinutes(1), a.Relogio.GetUtcNow(), 5, default));
+        Assert.Equal(new[] { instancia.Id }, reivindicadas);
+        var resultado = await a.C.ComoAsync(a.C.ContextoDeSistema, sp => sp.GetRequiredService<FlowRuntime>().RunAsync(instancia.Id));
+        Assert.Equal(FlowRunOutcome.Waiting, resultado);
+        Assert.Empty(await EfeitosAsync(a));
+        Assert.Empty(await BotAsync(a, r.SessionId));
+        Assert.Null(Assert.Single(await InstanciasAsync(a)).LeaseOwner);
+
+        // Retomada DURANTE a inatividade, por vários ciclos: nada acontece.
+        a.Avancar(TimeSpan.FromMinutes(1));
+        await ProcessarAsync(a, 3);
+        Assert.Empty(await BotAsync(a, r.SessionId));
+        Assert.Empty(await EfeitosAsync(a));
+
+        // Reativada: o gatilho ANTIGO não executa sozinho (a referência é a criação da instância e o corte da reativação da ESTRUTURA).
+        a.Avancar(TimeSpan.FromMinutes(5));
+        await MudarEstruturaAsync(a, alvo, estrutura, true);
+        a.Avancar(TimeSpan.FromMinutes(1));
+        await ProcessarAsync(a, 4);
+        Assert.Empty(await BotAsync(a, r.SessionId));
+        var depois = Assert.Single(await InstanciasAsync(a));
+        Assert.Equal((FlowStatus.Cancelled, "structure-reactivated-stale"), (depois.Status, depois.FailureCode));
+        Assert.All(await EfeitosAsync(a), e => Assert.NotEqual(EffectState.Pending, e.State));
+
+        // Uma nova sessão legítima, depois da reativação, usa o fluxo normalmente.
+        var nova = await EntrarNaEstruturaAsync(a, "5511999990402", "oi", unidade, setor, canal);
+        await ProcessarAsync(a);
+        Assert.Contains(await BotAsync(a, nova.SessionId), m => (m.Text ?? string.Empty).StartsWith("Olá! Sou o assistente."));
+    }
+
+    [Fact]
+    public async Task Efeito_preparado_antes_da_desativacao_da_estrutura_e_substituido_na_reativacao_e_nada_e_enviado()
+    {
+        var a = await CenarioAsync("fluxo-estr-efeito", Menu());
+        var (unidade, setor, canal) = await UnidadeESetorAsync(a);
+        var r = await EntrarNaEstruturaAsync(a, "5511999990403", "oi", unidade, setor, canal);
+        await a.RelayAsync();
+        var instancia = Assert.Single(await InstanciasAsync(a));
+
+        // Roda UMA passada com a estrutura ativa até ter efeitos abertos? O menu prepara a mensagem como efeito: desativa antes de realizá-la.
+        await MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.Department, setor, false);
+        await ProcessarAsync(a, 3);
+        Assert.Empty(await BotAsync(a, r.SessionId));
+
+        a.Avancar(TimeSpan.FromMinutes(5));
+        await MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.Department, setor, true);
+        a.Avancar(TimeSpan.FromMinutes(1));
+        await ProcessarAsync(a, 4);
+
+        Assert.Empty(await BotAsync(a, r.SessionId)); // nenhuma saída com horário novo para um efeito antigo
+        Assert.DoesNotContain(await EfeitosAsync(a), e => e.State == EffectState.Pending);
+        Assert.Equal(FlowStatus.Cancelled, Assert.Single(await InstanciasAsync(a)).Status);
+        _ = instancia;
+    }
+
+    [Fact]
+    public async Task Consulta_externa_com_a_estrutura_da_sessao_inativa_e_recusada_sem_chamar_o_sistema_externo()
+    {
+        var a = await CenarioAsync("fluxo-estr-capab");
+        var host = await OperacaoDeLeituraAsync(a);
+        banco.Erp.Roteiro = req => ErpSimulado.Json(200, req.Uri.Host == host ? """{"preco":42.5,"prazo":"2 dias"}""" : "{}");
+        await PublicarAsync(a, "preco", Preco());
+        await AtivarAsync(a, "preco", OnFailurePolicy.Agent);
+        var (unidade, setor, canal) = await UnidadeESetorAsync(a);
+        var r = await EntrarNaEstruturaAsync(a, "5511999990404", "oi", unidade, setor, canal);
+        await ProcessarAsync(a);
+        Assert.Contains(await BotAsync(a, r.SessionId), m => m.Text == "Qual o exame?");
+        var chamadasAntes = banco.Erp.De(host).Count;
+
+        // O setor é desativado ENQUANTO o fluxo espera a resposta do cliente: a consulta ao ERP nunca é admitida no contexto bloqueado.
+        await MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.Department, setor, false);
+        await a.C.EntrarAsync("5511999990404", "hemograma", quando: a.Relogio.GetUtcNow(), unidade: unidade, setor: setor, canal: canal);
+        await ProcessarAsync(a, 4);
+
+        Assert.Equal(chamadasAntes, banco.Erp.De(host).Count); // nenhuma chamada ao sistema externo
+        Assert.DoesNotContain(await BotAsync(a, r.SessionId), m => (m.Text ?? string.Empty).Contains("custa R$"));
+    }
+
+    // ------------------------------------------------------------ janela da desativação na admissão da consulta externa (intercalação controlada)
+
+    /// <summary>O executor real do escopo (o construtor é interno), com a porta de estrutura trocada pelo interceptador: só este escopo, só este teste.</summary>
+    private static CapabilityExecutionService ExecutorComGate(IServiceProvider sp, IStructureOperationGate porta)
+    {
+        var executor = sp.GetRequiredService<CapabilityExecutionService>();
+        typeof(CapabilityExecutionService).GetField("_structureGate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(executor, porta);
+        return executor;
+    }
+
+    private static async Task<CapabilityResult> InvocarConsultaAsync(CenarioDeAgentes a, Guid sessao, Guid unidade, Guid setor, string correlacao, Func<Task>? depoisDoGate = null, int leitura = 1)
+    {
+        var parametros = new Dictionary<string, System.Text.Json.JsonElement> { ["exame"] = System.Text.Json.JsonSerializer.SerializeToElement("glicose") };
+        return await a.C.ComoAsync(a.C.ContextoDeSistema, sp =>
+        {
+            var gate = sp.GetRequiredService<IStructureOperationGate>();
+            CapabilityExecutionService executor;
+            if (depoisDoGate is null)
+            {
+                executor = sp.GetRequiredService<CapabilityExecutionService>();
+            }
+            else
+            {
+                var (porta, controle) = IaBimeta.IntegrationTests.ContactCenter.Interceptador<IStructureOperationGate>.Envolver(gate);
+                controle.Depois("GetAsync", depoisDoGate, leitura);
+                executor = ExecutorComGate(sp, porta);
+            }
+
+            return executor.ExecuteAsync(new CapabilityInvocation("preco.consultar", parametros, CapabilityCaller.Workflow, null, sessao, correlacao, a.C.OrganizacaoId, unidade, setor));
+        });
+    }
+
+    [Fact]
+    public async Task Consulta_externa_admitida_antes_da_desativacao_conclui_a_nova_depois_dela_e_recusada_e_reativada_volta_a_funcionar()
+    {
+        var a = await CenarioAsync("fluxo-estr-janela");
+        var host = await OperacaoDeLeituraAsync(a);
+        banco.Erp.Roteiro = req => ErpSimulado.Json(200, req.Uri.Host == host ? """{"preco":42.5,"prazo":"2 dias"}""" : "{}");
+        var (unidade, setor, canal) = await UnidadeESetorAsync(a);
+        var r = await EntrarNaEstruturaAsync(a, "5511999990405", "oi", unidade, setor, canal);
+
+        // INTERCALAÇÃO CONTROLADA 1 (E06-04): a 1.ª leitura do gate é a conferência PRELIMINAR; desativado o setor logo depois dela, a ADMISSÃO EFETIVA (2.ª leitura, imediatamente antes do conector) já o vê inativo: recusada, sem chamada.
+        var preliminar = await InvocarConsultaAsync(a, r.SessionId, unidade, setor, "corr-janela-0", depoisDoGate: () => MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.Department, setor, false), leitura: 1);
+        Assert.Equal("structure-inactive", preliminar.Error?.Code);
+        Assert.Empty(banco.Erp.De(host));
+        a.Avancar(TimeSpan.FromMinutes(5));
+        await MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.Department, setor, true);
+
+        // INTERCALAÇÃO CONTROLADA 2: a ADMISSÃO EFETIVA (2.ª leitura) vê o setor operacional e, logo em seguida, ANTES da chamada ao sistema externo, o setor é desativado por outro escopo.
+        // Regra aprovada: a operação externa admitida antes da desativação pode terminar.
+        var admitida = await InvocarConsultaAsync(a, r.SessionId, unidade, setor, "corr-janela-1", depoisDoGate: () => MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.Department, setor, false), leitura: 2);
+        Assert.Equal(CapabilityExecutionStatus.Succeeded, admitida.Status);
+        Assert.Single(banco.Erp.De(host));
+
+        // Nenhuma NOVA operação é admitida depois da desativação efetiva: recusada, sem tocar o sistema externo.
+        var nova = await InvocarConsultaAsync(a, r.SessionId, unidade, setor, "corr-janela-2");
+        Assert.NotEqual(CapabilityExecutionStatus.Succeeded, nova.Status);
+        Assert.Equal("structure-inactive", nova.Error?.Code);
+        Assert.Single(banco.Erp.De(host)); // continua só a chamada admitida antes
+
+        // Reativada: uma nova operação legítima volta a ser admitida.
+        a.Avancar(TimeSpan.FromMinutes(5));
+        await MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.Department, setor, true);
+        var depois = await InvocarConsultaAsync(a, r.SessionId, unidade, setor, "corr-janela-3");
+        Assert.Equal(CapabilityExecutionStatus.Succeeded, depois.Status);
+        Assert.Equal(2, banco.Erp.De(host).Count);
+    }
+
+    [Fact]
+    public async Task Desativacao_logo_ANTES_da_conferencia_do_gate_impede_a_admissao_da_consulta_externa()
+    {
+        var a = await CenarioAsync("fluxo-estr-janela2");
+        var host = await OperacaoDeLeituraAsync(a);
+        banco.Erp.Roteiro = req => ErpSimulado.Json(200, req.Uri.Host == host ? """{"preco":42.5,"prazo":"2 dias"}""" : "{}");
+        var (unidade, setor, canal) = await UnidadeESetorAsync(a);
+        var r = await EntrarNaEstruturaAsync(a, "5511999990406", "oi", unidade, setor, canal);
+
+        var parametros = new Dictionary<string, System.Text.Json.JsonElement> { ["exame"] = System.Text.Json.JsonSerializer.SerializeToElement("glicose") };
+        var resultado = await a.C.ComoAsync(a.C.ContextoDeSistema, sp =>
+        {
+            var (porta, controle) = IaBimeta.IntegrationTests.ContactCenter.Interceptador<IStructureOperationGate>.Envolver(sp.GetRequiredService<IStructureOperationGate>());
+            controle.Antes("GetAsync", () => MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.BusinessUnit, unidade, false));
+            var executor = ExecutorComGate(sp, porta);
+            return executor.ExecuteAsync(new CapabilityInvocation("preco.consultar", parametros, CapabilityCaller.Workflow, null, r.SessionId, "corr-antes", a.C.OrganizacaoId, unidade, setor));
+        });
+
+        Assert.Equal("structure-inactive", resultado.Error?.Code);
+        Assert.Empty(banco.Erp.De(host)); // nada foi admitido nem chamado
+    }
+
+    // ------------------------------------------------------------ ativações por unidade e abrangência estrutural (E06-01, segunda rodada)
+
+    private static RequestContext ComVinculos(RequestContext origem, params StructureLink[] vinculos) =>
+        new(origem.TenantId, "teste-vinculos", new ActorPrincipal(origem.Principal!.UserId, origem.Principal.SessionId, origem.Principal.Grants, null, vinculos));
+
+    [Fact]
+    public async Task Administrador_restrito_a_unidade_nao_consulta_altera_liga_nem_desliga_ativacao_de_outra_unidade_e_o_geral_pode()
+    {
+        var a = await CenarioAsync("fluxo-ativ-vinculo", Menu());
+        var org = a.C.OrganizacaoId;
+        var uA = await a.C.CriarUnidadeAsync(org, "Unidade A");
+        var uB = await a.C.CriarUnidadeAsync(org, "Unidade B");
+        var canal = await a.C.CriarCanalAsync([uA, uB], uA);
+        var (ativacaoA, ativacaoB) = await a.C.ComoAsync(a.C.ContextoDeSistema, async sp =>
+        {
+            var db = sp.GetRequiredService<WorkflowsDbContext>();
+            var agora = DateTimeOffset.UtcNow;
+            var daA = FlowActivation.Create(a.Tenant.TenantId, org, uA, canal.Value, "atendimento", 0, 100, OnFailurePolicy.Agent, null, agora);
+            var daB = FlowActivation.Create(a.Tenant.TenantId, org, uB, canal.Value, "atendimento", 1, 100, OnFailurePolicy.Agent, null, agora);
+            db.Activations.AddRange(daA, daB);
+            await db.SaveChangesAsync();
+            return (daA.Id, daB.Id);
+        });
+
+        var geral = Admin(a);
+        var restrito = ComVinculos(geral, new StructureLink(org, uA, null));
+        Task<T> Como<T>(RequestContext contexto, Func<FlowOperationsService, Task<T>> acao) => a.C.ComoAsync(contexto, sp => acao(sp.GetRequiredService<FlowOperationsService>()));
+
+        // Leitura: o restrito vê só a ativação da própria unidade; o geral vê as duas (a definição reutilizável do fluxo continua da organização).
+        Assert.Equal(new[] { ativacaoA }, (await Como(restrito, s => s.ListActivationsAsync())).Where(v => v.Id == ativacaoA || v.Id == ativacaoB).Select(v => v.Id).ToArray());
+        Assert.Contains(await Como(geral, s => s.ListActivationsAsync()), v => v.Id == ativacaoB);
+
+        // Desligar e ligar a da outra unidade: negado; o estado continua como estava. A da própria unidade, controle positivo.
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Como(restrito, s => s.SetEnabledAsync(ativacaoB, false)));
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Como(restrito, s => s.SetEnabledAsync(ativacaoB, true)));
+        var intacta = (await Como(geral, s => s.ListActivationsAsync())).Single(v => v.Id == ativacaoB);
+        Assert.False(intacta.Enabled);
+        Assert.NotNull(await Como(restrito, s => s.SetEnabledAsync(ativacaoA, true)));
+        Assert.True((await Como(geral, s => s.ListActivationsAsync())).Single(v => v.Id == ativacaoA).Enabled);
+
+        // Alterar a da outra unidade, e MOVER a da própria para fora da abrangência: negados (a abrangência atual e a resultante).
+        var pedidoBaseadoEmA = new FlowActivationRequest(org, uA, canal.Value, "atendimento", 0, 100, OnFailurePolicy.Agent, 1);
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Como(restrito, s => s.UpdateActivationAsync(ativacaoB, pedidoBaseadoEmA)));
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Como(restrito, s => s.UpdateActivationAsync(ativacaoA, pedidoBaseadoEmA with { BusinessUnitId = uB })));
+        await Assert.ThrowsAsync<AccessDeniedException>(() => Como(restrito, s => s.CreateActivationAsync(pedidoBaseadoEmA with { BusinessUnitId = uB })));
+
+        // Controle positivo: o administrador geral liga e desliga a da outra unidade.
+        Assert.NotNull(await Como(geral, s => s.SetEnabledAsync(ativacaoB, true)));
+        Assert.True((await Como(geral, s => s.ListActivationsAsync())).Single(v => v.Id == ativacaoB).Enabled);
+        Assert.NotNull(await Como(geral, s => s.SetEnabledAsync(ativacaoB, false)));
+    }
+
+    [Fact]
+    public async Task Fluxos_recusados_pela_estrutura_nao_monopolizam_o_lote_e_o_fluxo_legitimo_de_outra_unidade_progride()
+    {
+        // R5-04: cinco instâncias ANTIGAS de uma unidade inativada (o tamanho do lote por tenant) e uma legítima, mais nova, de outra unidade. Antes da correção as cinco voltavam ao topo do lote em todo ciclo e a legítima nunca era reivindicada.
+        var a = await CenarioAsync("fluxo-starv", Menu());
+        var ua = await a.C.CriarUnidadeAsync(a.C.OrganizacaoId, "Unidade bloqueada");
+        var sa = await a.C.CriarSetorAsync(ua, "Setor bloqueado");
+        var ca = await a.C.CriarCanalAsync([ua], ua);
+        var ub = await a.C.CriarUnidadeAsync(a.C.OrganizacaoId, "Unidade legitima");
+        var sb = await a.C.CriarSetorAsync(ub, "Setor legitimo");
+        var cb = await a.C.CriarCanalAsync([ub], ub);
+
+        var bloqueadas = new List<Guid>();
+        for (var i = 0; i < 5; i++)
+        {
+            var r = await EntrarNaEstruturaAsync(a, $"551199999060{i}", "oi", ua, sa, ca);
+            bloqueadas.Add(r.SessionId);
+            await a.RelayAsync(); // cada instância nasce em um instante, em ordem
+            a.Avancar(TimeSpan.FromSeconds(1));
+        }
+
+        var legitima = await EntrarNaEstruturaAsync(a, "5511999990609", "oi", ub, sb, cb);
+        await a.RelayAsync();
+        Assert.Equal(6, (await InstanciasAsync(a)).Count);
+
+        await MudarEstruturaAsync(a, IaBimeta.Tenancy.Domain.StructureKind.BusinessUnit, ua, false);
+        await ProcessarAsync(a, 4);
+
+        Assert.NotEmpty(await BotAsync(a, legitima.SessionId)); // a legítima PROGREDIU
+        foreach (var sessao in bloqueadas)
+        {
+            Assert.Empty(await BotAsync(a, sessao)); // as bloqueadas nada enviaram
+        }
+
+        var agora = a.Relogio.GetUtcNow();
+        var depois = await InstanciasAsync(a);
+        Assert.All(depois.Where(i => bloqueadas.Contains(i.SessionId)), i =>
+        {
+            Assert.False(i.IsTerminal); // o histórico é preservado: nada é encerrado nem transferido pelo bloqueio
+            Assert.True(i.NextRunAt > agora); // adiadas: não são mais "devidas" a cada ciclo
+        });
+    }}

@@ -56,8 +56,18 @@ public static class IdentityEndpoints
             return Results.NoContent();
         }).RequireRateLimiting(LoginRateLimitPolicy);
 
-        autenticacao.MapGet("/me", async (UserService servico, CancellationToken ct) =>
-            Results.Ok(CurrentUserResponse.From(await servico.GetCurrentAsync(ct))));
+        // H06-UI-02: as organizações em que o usuário tem ABRANGÊNCIA PARCIAL (vínculos com unidades ou setores), para a interface rotular "Minha abrangência" em vez de "Toda a organização". É informação de apresentação; o servidor continua sendo a autoridade.
+        autenticacao.MapGet("/me", async (UserService servico, IRequestContextAccessor contextos, CancellationToken ct) =>
+        {
+            var atual = await servico.GetCurrentAsync(ct);
+            var contexto = contextos.GetRequired();
+            var parciais = atual.Grants
+                .Where(g => g.OrganizationId is not null && !contexto.HasWholeOrganization(g.OrganizationId.Value))
+                .Select(g => g.OrganizationId!.Value)
+                .Distinct()
+                .ToList();
+            return Results.Ok(CurrentUserResponse.From(atual) with { RestrictedOrganizationIds = parciais });
+        });
 
         autenticacao.MapPut("/me/locale", async (SetPreferredLocaleRequest requisicao, UserService servico, CancellationToken ct) =>
         {
@@ -88,8 +98,13 @@ public static class IdentityEndpoints
         });
 
         // O administrador revoga todas as sessões ativas de um usuário da organização (aparelho perdido, suspeita de vazamento).
-        usuarios.MapPost("/{userId:guid}/sessions/revoke", async (Guid organizationId, Guid userId, PasswordService servico, CancellationToken ct) =>
-            Results.Ok(new RevokedSessionsResponse(await servico.RevokeUserSessionsAsync(organizationId, userId, ct))));
+        // H06-UI-09: revogar sessões exige confirmação explícita (motivo opcional).
+        usuarios.MapPost("/{userId:guid}/sessions/revoke", async (Guid organizationId, Guid userId, SensitiveRequest? pedido, PasswordService servico, CancellationToken ct) =>
+        {
+            var motivo = SensitiveOperation.Require(pedido?.Confirmed ?? false, pedido?.Reason, SensitiveKind.Sessions, reasonRequired: false);
+            var revogadas = await servico.RevokeUserSessionsAsync(organizationId, userId, ct, new SensitiveAudit("identity.user.sessions.revoke.confirmed", motivo));
+            return Results.Ok(new RevokedSessionsResponse(revogadas));
+        });
 
         usuarios.MapGet("/", async (Guid organizationId, UserService servico, CancellationToken ct) =>
         {
@@ -97,6 +112,7 @@ public static class IdentityEndpoints
             return Results.Ok(lista.Select(UserAccessResponse.From));
         });
 
+        // H06-UI-09: alterar o perfil exige confirmação e motivo.
         usuarios.MapPut("/{userId:guid}/role", async (Guid organizationId, Guid userId, GrantRoleRequest requisicao, UserService servico, CancellationToken ct) =>
         {
             if (!TryParseRole(requisicao.Role, out var papel))
@@ -104,13 +120,16 @@ public static class IdentityEndpoints
                 return RoleInvalido();
             }
 
-            await servico.GrantRoleAsync(organizationId, userId, papel, ct);
+            var motivo = SensitiveOperation.Require(requisicao.Confirmed, requisicao.Reason, SensitiveKind.RoleChange, reasonRequired: true);
+            await servico.GrantRoleAsync(organizationId, userId, papel, ct, new SensitiveAudit("identity.user.role.change.confirmed", motivo));
             return Results.NoContent();
         });
 
-        usuarios.MapDelete("/{userId:guid}/role", async (Guid organizationId, Guid userId, UserService servico, CancellationToken ct) =>
+        // H06-UI-09: desvincular o usuário da organização exige confirmação e motivo.
+        usuarios.MapDelete("/{userId:guid}/role", async (Guid organizationId, Guid userId, bool? confirmed, string? reason, UserService servico, CancellationToken ct) =>
         {
-            await servico.RevokeRoleAsync(organizationId, userId, ct);
+            var motivo = SensitiveOperation.Require(confirmed ?? false, reason, SensitiveKind.RoleRevoke, reasonRequired: true);
+            await servico.RevokeRoleAsync(organizationId, userId, ct, new SensitiveAudit("identity.user.role.revoke.confirmed", motivo));
             return Results.NoContent();
         });
 
@@ -207,6 +226,10 @@ public static class IdentityEndpoints
         catch (IdentityResourceNotFoundException ex)
         {
             return Results.Problem(title: "Não encontrado", detail: ex.Message, statusCode: StatusCodes.Status404NotFound);
+        }
+        catch (StructureMappingConflictException ex)
+        {
+            return Results.Problem(title: "Conflito", detail: ex.Message, statusCode: StatusCodes.Status409Conflict, extensions: Code("structure-mapping-conflict"));
         }
         catch (IdentityValidationException ex)
         {

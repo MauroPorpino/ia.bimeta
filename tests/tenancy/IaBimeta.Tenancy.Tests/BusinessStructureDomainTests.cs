@@ -52,7 +52,7 @@ public class BusinessStructureDomainTests
     {
         var unidade = Guid.NewGuid();
 
-        var setor = Department.Create(Tenant, unidade, "  Coleta  ", Agora);
+        var setor = Department.Create(Tenant, Guid.NewGuid(), unidade, "  Coleta  ", Agora);
 
         Assert.Equal(Tenant, setor.TenantId);
         Assert.Equal(unidade, setor.BusinessUnitId);
@@ -62,8 +62,8 @@ public class BusinessStructureDomainTests
     [Fact]
     public void Setor_recusa_nome_invalido_e_unidade_vazia()
     {
-        Assert.Throws<TenancyValidationException>(() => Department.Create(Tenant, Guid.NewGuid(), " ", Agora));
-        Assert.Throws<TenancyValidationException>(() => Department.Create(Tenant, Guid.NewGuid(), new string('x', Department.NameMaxLength + 1), Agora));
-        Assert.Throws<TenancyValidationException>(() => Department.Create(Tenant, Guid.Empty, "Coleta", Agora));
+        Assert.Throws<TenancyValidationException>(() => Department.Create(Tenant, Guid.NewGuid(), Guid.NewGuid(), " ", Agora));
+        Assert.Throws<TenancyValidationException>(() => Department.Create(Tenant, Guid.NewGuid(), Guid.NewGuid(), new string('x', Department.NameMaxLength + 1), Agora));
+        Assert.Throws<TenancyValidationException>(() => Department.Create(Tenant, Guid.NewGuid(), Guid.Empty, "Coleta", Agora));
     }
 }

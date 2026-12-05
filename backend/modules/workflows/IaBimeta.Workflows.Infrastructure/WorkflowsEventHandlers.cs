@@ -1,4 +1,4 @@
-﻿using IaBimeta.Conversations.Contracts;
+using IaBimeta.Conversations.Contracts;
 using IaBimeta.Conversations.Contracts.Events;
 using IaBimeta.Messaging;
 using IaBimeta.SharedKernel;
@@ -18,11 +18,18 @@ internal static class FlowEventHandling
 {
     public const string Consumer = "workflows.sessions";
 
-    public static async Task<HandlerResult> RunAsync(InboxGate<WorkflowsDbContext> inbox, EventEnvelope envelope, Guid sessionId, Func<CancellationToken, Task> apply, CancellationToken cancellationToken, ITenantOperationGate? gate = null)
+    public static async Task<HandlerResult> RunAsync(InboxGate<WorkflowsDbContext> inbox, EventEnvelope envelope, Guid sessionId, Func<CancellationToken, Task> apply, CancellationToken cancellationToken, ITenantOperationGate? gate = null, bool skipAutomatic = false)
     {
         if (sessionId == Guid.Empty)
         {
             return HandlerResult.Dead("invalid-session");
+        }
+
+        // R5-03: o evento de uma mensagem registrada com o contexto estrutural BLOQUEADO é consumido sem escolher fluxo nem acordar instância, mesmo que o contexto tenha sido restaurado antes da entrega. A mensagem fica preservada para o
+        // atendimento humano autorizado; nada automático a trata como entrada. A decisão foi tomada na admissão (Conversations), não aqui, então não depende de relógio.
+        if (skipAutomatic)
+        {
+            return HandlerResult.Success;
         }
 
         // Empresa suspensa (Etapa 02): a mensagem do cliente continua preservada no Conversations, mas nenhum fluxo é escolhido nem acordado. O evento é consumido: não há reprocessamento depois da reativação.
@@ -96,6 +103,7 @@ internal sealed class InboundForFlowHandler : EventHandlerBase<InboundMessageReg
                     return;
                 }
 
+
                 if (await _router.ResolveOnInboundAsync(payload.SessionId, payload.InboundSeq, token, envelope.OccurredAt) != AutomationOwner.Flow)
                 {
                     return;
@@ -109,7 +117,8 @@ internal sealed class InboundForFlowHandler : EventHandlerBase<InboundMessageReg
                 }
             },
             cancellationToken,
-            _gate);
+            _gate,
+            skipAutomatic: payload.ReceivedWhileStructureBlocked);
 }
 
 /// <summary>O conteúdo de uma mídia ficou pronto: a instância é reavaliada já (a mensagem pendente deixa de ser só "tipo de mídia").</summary>
@@ -139,6 +148,7 @@ internal sealed class ContentReadyForFlowHandler : EventHandlerBase<MessageConte
             payload.SessionId,
             async token =>
             {
+
                 var instancia = await _store.FindActiveBySessionAsync(payload.SessionId, token);
                 if (instancia is not null)
                 {
@@ -147,7 +157,8 @@ internal sealed class ContentReadyForFlowHandler : EventHandlerBase<MessageConte
                 }
             },
             cancellationToken,
-            _gate);
+            _gate,
+            skipAutomatic: payload.ReceivedWhileStructureBlocked);
 }
 
 /// <summary>

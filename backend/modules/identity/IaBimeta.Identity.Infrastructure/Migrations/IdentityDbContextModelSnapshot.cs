@@ -451,6 +451,11 @@ namespace IaBimeta.Identity.Infrastructure.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("outcome");
 
+                    b.Property<string>("Reason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("reason");
+
                     b.Property<string>("ResourceId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
@@ -568,6 +573,73 @@ namespace IaBimeta.Identity.Infrastructure.Migrations
                     b.HasKey("TenantId", "SessionId", "CustomerRef");
 
                     b.ToTable("session_customer_grants", "identity");
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.StructureMapping", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("BusinessUnitId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("business_unit_id");
+
+                    b.Property<Guid>("ConnectionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("connection_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<Guid?>("DepartmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("department_id");
+
+                    b.Property<string>("ExternalCode")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("external_code");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<short>("Kind")
+                        .HasColumnType("smallint")
+                        .HasColumnName("kind");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("TenantId", "Id");
+
+                    b.HasIndex("TenantId", "ConnectionId", "Kind", "ExternalCode")
+                        .IsUnique()
+                        .HasDatabaseName("ix_structure_mappings_connection_kind_code");
+
+                    b.HasIndex("TenantId", "ConnectionId", "Kind", "OrganizationId", "BusinessUnitId", "DepartmentId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_structure_mappings_connection_kind_target");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("TenantId", "ConnectionId", "Kind", "OrganizationId", "BusinessUnitId", "DepartmentId"), false);
+
+                    b.ToTable("structure_mappings", "identity");
                 });
 
             modelBuilder.Entity("IaBimeta.Identity.Domain.TenantUserPolicy", b =>
@@ -766,6 +838,54 @@ namespace IaBimeta.Identity.Infrastructure.Migrations
                     b.ToTable("user_permission_overrides", "identity");
                 });
 
+            modelBuilder.Entity("IaBimeta.Identity.Domain.UserStructureLink", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("BusinessUnitId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("business_unit_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<Guid?>("DepartmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("department_id");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("TenantId", "Id");
+
+                    b.HasIndex("TenantId", "OrganizationId")
+                        .HasDatabaseName("ix_user_structure_links_tenant_id_organization_id");
+
+                    b.HasIndex("TenantId", "UserId", "OrganizationId", "BusinessUnitId", "DepartmentId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_user_structure_links_unique");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("TenantId", "UserId", "OrganizationId", "BusinessUnitId", "DepartmentId"), false);
+
+                    b.ToTable("user_structure_links", "identity");
+                });
+
             modelBuilder.Entity("IaBimeta.Identity.Infrastructure.Configurations.IntegrationNonce", b =>
                 {
                     b.Property<Guid>("KeyId")
@@ -853,6 +973,15 @@ namespace IaBimeta.Identity.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("IaBimeta.Identity.Domain.StructureMapping", b =>
+                {
+                    b.HasOne("IaBimeta.Identity.Domain.IntegrationConnection", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "ConnectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("IaBimeta.Identity.Domain.UserOrganizationGrant", b =>
                 {
                     b.HasOne("IaBimeta.Identity.Domain.User", null)
@@ -863,6 +992,15 @@ namespace IaBimeta.Identity.Infrastructure.Migrations
                 });
 
             modelBuilder.Entity("IaBimeta.Identity.Domain.UserPermissionOverride", b =>
+                {
+                    b.HasOne("IaBimeta.Identity.Domain.User", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.UserStructureLink", b =>
                 {
                     b.HasOne("IaBimeta.Identity.Domain.User", null)
                         .WithMany()

@@ -252,7 +252,7 @@ public class StructureAuthorizationTests
         var minha = c.NovaOrganizacao("Minha");
         var alheia = c.NovaOrganizacao("Alheia");
         var unidadeAlheia = c.NovaUnidade(alheia, "Unidade alheia");
-        var setorAlheio = Department.Create(Tenant, unidadeAlheia.Id, "Setor alheio", DateTimeOffset.UtcNow);
+        var setorAlheio = Department.Create(Tenant, alheia.Id, unidadeAlheia.Id, "Setor alheio", DateTimeOffset.UtcNow);
         c.Setores.Itens.Add(setorAlheio);
         c.Como(Contextos.DeUsuario(Tenant, Papel(minha.Id, GestaoEstrutura)));
 

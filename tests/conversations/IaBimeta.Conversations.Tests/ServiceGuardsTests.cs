@@ -24,6 +24,9 @@ public class ServiceGuardsTests
         public Task<IConversationUnitOfWork> BeginAsync(CancellationToken cancellationToken) => throw Tocado();
 
         public Task<SessionRow?> FindSessionAsync(Guid sessionId, CancellationToken cancellationToken) => throw Tocado();
+        public Task<(Guid SessionId, Guid OrganizationId, Guid? BusinessUnitId, Guid? DepartmentId)?> FindOpenSessionLocationAsync(ChannelInstanceId channelInstanceId, string contactReference, CancellationToken cancellationToken) => throw Tocado();
+
+        public Task<IReadOnlyList<TransferOrigin>> ListTransferOriginsSinceAsync(Guid sessionId, string? receiptSnapshot, DateTimeOffset since, CancellationToken cancellationToken) => throw Tocado();
 
         public Task<IReadOnlyList<SessionRow>> ListSessionsAsync(SessionListFilter filter, CancellationToken cancellationToken) => throw Tocado();
 

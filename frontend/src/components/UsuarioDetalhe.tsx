@@ -8,11 +8,14 @@ import {
   nomeDaOrganizacao,
   organizacaoParaAcao,
   perfilExigePermissaoDePerfil,
+  perfisDoUsuario,
   pode,
   podeSobre,
   rotuloDoPerfil,
 } from '../usuarios';
-import { ConfirmarAcao } from './Dialogo';
+import { ConfirmarAcao, ConfirmarComMotivo } from './Dialogo';
+import { MOTIVOS } from '../motivos';
+import { VinculosDoUsuario } from './estrutura/VinculosDoUsuario';
 import { PermissoesDoUsuario } from './PermissoesDoUsuario';
 import { PermissoesDoPerfil } from './UsoDeUsuarios';
 
@@ -29,7 +32,13 @@ interface Props {
   onFechar: () => void;
 }
 
-type Confirmacao = { tipo: 'desativar' } | { tipo: 'cancelar-admissao' } | { tipo: 'retirar-vinculo'; organizationId: string };
+type Confirmacao =
+  | { tipo: 'desativar' }
+  | { tipo: 'cancelar-admissao' }
+  | { tipo: 'retirar-vinculo'; organizationId: string }
+  | { tipo: 'alterar-perfil'; organizationId: string; perfil: string }
+  | { tipo: 'revogar-sessoes'; organizationId: string }
+  | { tipo: 'permissao'; titulo: string; texto: string; rotulo: string; sucesso: string; alterouVaga: boolean; acao: (motivo: string) => Promise<void> };
 
 /** O detalhe de um usuário: dados, situação e acesso, vínculos com perfil por organização e permissões (herdadas ou personalizadas). */
 export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onAlterado, onToken, onFechar }: Props) {
@@ -46,6 +55,13 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
   const [novaOrganizacao, setNovaOrganizacao] = useState('');
   const [novoPerfil, setNovoPerfil] = useState<string>('Attendant');
   const emAndamento = useRef(false);
+
+  // H06-UI-08: abrir uma nova confirmação encerra a notificação da operação ANTERIOR (um erro antigo não convive com a operação nova); cada aviso/erro pertence à operação que o gerou.
+  function pedirConfirmacao(nova: Confirmacao) {
+    setErro(null);
+    setAviso(null);
+    setConfirmacao(nova);
+  }
 
   useEffect(() => {
     let vivo = true;
@@ -135,25 +151,42 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
     });
   }
 
-  function confirmar() {
+  function confirmar(motivo?: string) {
     const atual = confirmacao;
     setConfirmacao(null);
     if (!atual) {
       return;
     }
     if (atual.tipo === 'desativar') {
-      void executar(() => api.desativarUsuario(alvo.id), 'Usuário desativado.');
+      void executar(() => api.desativarUsuario(alvo.id, motivo), 'Usuário desativado.');
     } else if (atual.tipo === 'cancelar-admissao') {
       void executar(() => api.cancelarAdmissao(alvo.id), 'Admissão cancelada.');
+    } else if (atual.tipo === 'alterar-perfil') {
+      void executar(() => api.definirPerfilNaOrganizacao(atual.organizationId, alvo.id, atual.perfil, motivo), 'Perfil alterado.');
+    } else if (atual.tipo === 'revogar-sessoes') {
+      void executar(
+        async () => {
+          const { revoked } = await api.revogarSessoesDoUsuario(atual.organizationId, alvo.id, motivo);
+          setAviso(`${revoked} ${revoked === 1 ? 'sessão revogada' : 'sessões revogadas'}.`);
+        },
+        null,
+        false,
+      );
+    } else if (atual.tipo === 'permissao') {
+      void executar(() => atual.acao(motivo ?? ''), atual.sucesso, atual.alterouVaga);
     } else {
-      void executar(() => api.retirarVinculoComOrganizacao(atual.organizationId, alvo.id), 'Vínculo retirado.');
+      void executar(() => api.retirarVinculoComOrganizacao(atual.organizationId, alvo.id, motivo), 'Vínculo retirado.');
     }
   }
 
   return (
     <div className="usuario-detalhe">
       <div className="usuario-detalhe-topo">
-        <h3>{alvo.displayName}</h3>
+        {/* H06-UI-04: nome e função separados por travessão. A função é o perfil REAL dos vínculos do usuário; o nome cadastral não é alterado nem interpretado. */}
+        <h3>
+          {alvo.displayName}
+          {alvo.grants.length > 0 && <span className="usuario-funcao"> — {perfisDoUsuario(alvo, organizacoes)}</span>}
+        </h3>
         <span className="etiqueta">{ROTULO_SITUACAO[alvo.status]}</span>
         {alvo.customized && <span className="etiqueta">Personalizado</span>}
         <button type="button" className="btn btn-pequeno" onClick={onFechar}>
@@ -197,7 +230,7 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
         <h4>Situação e acesso</h4>
         <div className="acoes">
           {alvo.status === 'Active' && podeStatus && (
-            <button type="button" className="btn btn-perigo" disabled={ocupado} onClick={() => setConfirmacao({ tipo: 'desativar' })}>
+            <button type="button" className="btn btn-perigo" disabled={ocupado} onClick={() => pedirConfirmacao({ tipo: 'desativar' })}>
               Desativar
             </button>
           )}
@@ -216,7 +249,7 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
                   Cancelar token
                 </button>
               )}
-              <button type="button" className="btn btn-perigo" disabled={ocupado} onClick={() => setConfirmacao({ tipo: 'cancelar-admissao' })}>
+              <button type="button" className="btn btn-perigo" disabled={ocupado} onClick={() => pedirConfirmacao({ tipo: 'cancelar-admissao' })}>
                 Cancelar admissão
               </button>
             </>
@@ -240,12 +273,7 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
                 type="button"
                 className="btn"
                 disabled={ocupado}
-                onClick={() =>
-                  void executar(async () => {
-                    const { revoked } = await api.revogarSessoesDoUsuario(organizacaoDaAcao, alvo.id);
-                    setAviso(`${revoked} ${revoked === 1 ? 'sessão revogada' : 'sessões revogadas'}.`);
-                  }, null, false)
-                }
+                onClick={() => pedirConfirmacao({ tipo: 'revogar-sessoes', organizationId: organizacaoDaAcao })}
               >
                 Revogar sessões
               </button>
@@ -286,11 +314,11 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
                       className="btn btn-pequeno"
                       disabled={ocupado || escolhido === g.role}
                       aria-label={`Alterar perfil em ${nomeDoVinculo}`}
-                      onClick={() => void executar(() => api.definirPerfilNaOrganizacao(org, alvo.id, escolhido), 'Perfil alterado.')}
+                      onClick={() => pedirConfirmacao({ tipo: 'alterar-perfil', organizationId: org, perfil: escolhido })}
                     >
                       Alterar perfil
                     </button>
-                    <button type="button" className="btn btn-pequeno btn-perigo" disabled={ocupado} aria-label={`Retirar vínculo com ${nomeDoVinculo}`} onClick={() => setConfirmacao({ tipo: 'retirar-vinculo', organizationId: org })}>
+                    <button type="button" className="btn btn-pequeno btn-perigo" disabled={ocupado} aria-label={`Retirar vínculo com ${nomeDoVinculo}`} onClick={() => pedirConfirmacao({ tipo: 'retirar-vinculo', organizationId: org })}>
                       Retirar vínculo
                     </button>
                   </>
@@ -324,7 +352,12 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
                   ))}
                 </select>
               </label>
-              <button type="button" className="btn" disabled={ocupado || organizacaoEscolhida === ''} onClick={() => void executar(() => api.definirPerfilNaOrganizacao(organizacaoEscolhida, alvo.id, novoPerfil), 'Vínculo criado.')}>
+              <button
+                type="button"
+                className="btn"
+                disabled={ocupado || organizacaoEscolhida === ''}
+                onClick={() => pedirConfirmacao({ tipo: 'alterar-perfil', organizationId: organizacaoEscolhida, perfil: novoPerfil })}
+              >
                 Vincular
               </button>
             </div>
@@ -332,6 +365,8 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
           </div>
         )}
       </section>
+
+      <VinculosDoUsuario api={api} me={me} usuario={alvo} organizacoes={organizacoes} />
 
       {podeVerPermissoes && catalogo && (
         <section aria-label="Permissões do usuário">
@@ -344,20 +379,86 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
             permissoes={alvo.permissions}
             ocupado={ocupado}
             onDefinir={(org: string | null, permissao: string, efeito: PermissionEffect) =>
-              void executar(() => api.definirPermissaoDoUsuario(alvo.id, org, permissao, efeito), 'Permissão atualizada.', false)
+              pedirConfirmacao({
+                tipo: 'permissao',
+                titulo: 'Alterar permissão',
+                texto: `${efeito === 'Grant' ? 'Conceder' : 'Retirar'} a permissão "${catalogo.permissions.find((p) => p.permission === permissao)?.label ?? permissao}" a ${alvo.displayName}? A alteração vale nas sessões abertas na próxima consulta.`,
+                rotulo: 'Confirmar alteração',
+                sucesso: 'Permissão atualizada.',
+                alterouVaga: false,
+                acao: (motivo) => api.definirPermissaoDoUsuario(alvo.id, org, permissao, efeito, motivo),
+              })
             }
-            onRemover={(org, permissao) => void executar(() => api.removerPersonalizacaoDaPermissao(alvo.id, permissao, org), 'Personalização removida.', false)}
-            onRestaurar={(escopo) => void executar(() => api.restaurarPermissoesDoPerfil(alvo.id, escopo), 'Permissões restauradas ao padrão do perfil.')}
+            onRemover={(org, permissao) =>
+              pedirConfirmacao({
+                tipo: 'permissao',
+                titulo: 'Remover personalização',
+                texto: `Remover a personalização da permissão "${catalogo.permissions.find((p) => p.permission === permissao)?.label ?? permissao}" de ${alvo.displayName}? Ela volta ao padrão do perfil.`,
+                rotulo: 'Remover personalização',
+                sucesso: 'Personalização removida.',
+                alterouVaga: false,
+                acao: (motivo) => api.removerPersonalizacaoDaPermissao(alvo.id, permissao, org, motivo),
+              })
+            }
+            onRestaurar={(escopo) =>
+              pedirConfirmacao({
+                tipo: 'permissao',
+                titulo: 'Restaurar permissões do perfil',
+                texto: `Descartar as personalizações de permissões de ${alvo.displayName} e voltar ao padrão do perfil?`,
+                rotulo: 'Restaurar padrão',
+                sucesso: 'Permissões restauradas ao padrão do perfil.',
+                alterouVaga: true,
+                acao: (motivo) => api.restaurarPermissoesDoPerfil(alvo.id, escopo, motivo),
+              })
+            }
           />
         </section>
       )}
 
       {confirmacao?.tipo === 'desativar' && (
-        <ConfirmarAcao
+        <ConfirmarComMotivo
           titulo="Desativar usuário"
-          texto={`Desativar ${alvo.displayName}? Isso preserva o histórico, libera a vaga e encerra as sessões do usuário.`}
+          texto={<p>{`Desativar ${alvo.displayName} (${alvo.email})? Isso preserva o histórico, libera a vaga e encerra as sessões do usuário.`}</p>}
+          motivoObrigatorio
+          motivos={MOTIVOS.desativar}
           rotuloDeConfirmar="Desativar"
-          perigo
+          onConfirmar={confirmar}
+          onCancelar={() => setConfirmacao(null)}
+        />
+      )}
+      {confirmacao?.tipo === 'alterar-perfil' && (
+        <ConfirmarComMotivo
+          titulo="Alterar perfil"
+          texto={
+            <p>{`Definir o perfil de ${alvo.displayName} em ${nomeDaOrganizacao(confirmacao.organizationId, organizacoes)} como ${rotuloDoPerfil(confirmacao.perfil)}? As permissões da organização passam a ser as do novo perfil.`}</p>
+          }
+          motivoObrigatorio
+          motivos={MOTIVOS.perfil}
+          perigo={false}
+          rotuloDeConfirmar="Confirmar perfil"
+          onConfirmar={confirmar}
+          onCancelar={() => setConfirmacao(null)}
+        />
+      )}
+      {confirmacao?.tipo === 'revogar-sessoes' && (
+        <ConfirmarComMotivo
+          titulo="Revogar sessões"
+          texto={<p>{`Revogar todas as sessões abertas de ${alvo.displayName}? O usuário precisará entrar de novo.`}</p>}
+          motivoObrigatorio={false}
+          motivos={MOTIVOS.sessoes}
+          rotuloDeConfirmar="Revogar sessões"
+          onConfirmar={confirmar}
+          onCancelar={() => setConfirmacao(null)}
+        />
+      )}
+      {confirmacao?.tipo === 'permissao' && (
+        <ConfirmarComMotivo
+          titulo={confirmacao.titulo}
+          texto={<p>{confirmacao.texto}</p>}
+          motivoObrigatorio
+          motivos={MOTIVOS.permissao}
+          perigo={false}
+          rotuloDeConfirmar={confirmacao.rotulo}
           onConfirmar={confirmar}
           onCancelar={() => setConfirmacao(null)}
         />
@@ -373,11 +474,12 @@ export function UsuarioDetalhe({ api, me, usuarioId, organizacoes, catalogo, onA
         />
       )}
       {confirmacao?.tipo === 'retirar-vinculo' && (
-        <ConfirmarAcao
+        <ConfirmarComMotivo
           titulo="Retirar vínculo"
-          texto={`Retirar o vínculo de ${alvo.displayName} com ${nomeDaOrganizacao(confirmacao.organizationId, organizacoes)}? O usuário perde o perfil e as permissões dessa organização.`}
+          texto={<p>{`Retirar o vínculo de ${alvo.displayName} com ${nomeDaOrganizacao(confirmacao.organizationId, organizacoes)}? O usuário perde o perfil e as permissões dessa organização.`}</p>}
+          motivoObrigatorio
+          motivos={MOTIVOS.desvincular}
           rotuloDeConfirmar="Retirar vínculo"
-          perigo
           onConfirmar={confirmar}
           onCancelar={() => setConfirmacao(null)}
         />

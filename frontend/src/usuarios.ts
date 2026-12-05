@@ -3,7 +3,29 @@ import type { CurrentUser, OrganizationSummary, PermissionCatalog, UserListItem,
 
 // Configurações → Usuários. O servidor aplica cada permissão (403 sem ela, 404 fora do alcance): a interface só decide o que mostrar.
 
-export type Permissao = 'UserRead' | 'UserManage' | 'UserStatusManage' | 'UserPermissionManage';
+export type Permissao =
+  | 'UserRead'
+  | 'UserManage'
+  | 'UserStatusManage'
+  | 'UserPermissionManage'
+  | 'OrganizationRead'
+  | 'OrganizationCreate'
+  | 'StructureRead'
+  | 'StructureManage'
+  | 'StructureStatusManage'
+  | 'EmbedManage';
+
+/** Rótulos de reserva das permissões de estrutura: usados só quando o catálogo do servidor (servidor antigo) ainda não as traz. O servidor continua sendo a fonte do catálogo. */
+const PERMISSOES_DE_RESERVA: PermissionCatalog['permissions'] = [
+  { permission: 'StructureStatusManage', group: 'Organizações', label: 'Ativar e desativar organizações, unidades e setores', tenantOnly: false },
+];
+
+/** Completa o catálogo do servidor com os rótulos de reserva que faltam (sem sobrescrever nenhum). */
+export function completarCatalogo(catalogo: PermissionCatalog): PermissionCatalog {
+  const conhecidas = new Set(catalogo.permissions.map((p) => p.permission));
+  const faltantes = PERMISSOES_DE_RESERVA.filter((p) => !conhecidas.has(p.permission));
+  return faltantes.length === 0 ? catalogo : { ...catalogo, permissions: [...catalogo.permissions, ...faltantes] };
+}
 
 /** O usuário logado tem a permissão na organização (ou no tenant inteiro, quando `organizationId` é nulo na permissão efetiva). Sem `organizacao`, vale em qualquer escopo. */
 export function pode(me: CurrentUser, permissao: Permissao | string, organizacao?: string | null): boolean {

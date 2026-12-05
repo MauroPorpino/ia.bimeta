@@ -75,12 +75,14 @@ public sealed class IntegrationLookupService
         Guid turnId,
         Guid sessionId,
         Guid? organizationId,
+        Guid? businessUnitId,
+        Guid? departmentId,
         AgentDecision decision,
         IReadOnlyList<CapabilityDescriptor> offered,
         CancellationToken cancellationToken)
     {
         var cronometro = Stopwatch.StartNew();
-        var resultado = await RunAsync(turnId, sessionId, organizationId, decision, offered, cancellationToken);
+        var resultado = await RunAsync(turnId, sessionId, organizationId, businessUnitId, departmentId, decision, offered, cancellationToken);
         resultado = resultado with { ElapsedMs = cronometro.ElapsedMilliseconds };
 
         Attempts.Add(1, new KeyValuePair<string, object?>("outcome", resultado.Code));
@@ -89,7 +91,7 @@ public sealed class IntegrationLookupService
         return resultado;
     }
 
-    private async Task<LookupOutcome> RunAsync(Guid turnId, Guid sessionId, Guid? organizationId, AgentDecision decision, IReadOnlyList<CapabilityDescriptor> offered, CancellationToken cancellationToken)
+    private async Task<LookupOutcome> RunAsync(Guid turnId, Guid sessionId, Guid? organizationId, Guid? businessUnitId, Guid? departmentId, AgentDecision decision, IReadOnlyList<CapabilityDescriptor> offered, CancellationToken cancellationToken)
     {
         if (decision.Action != AgentAction.Lookup || decision.LookupKey is null || decision.LookupParameters is null)
         {
@@ -120,7 +122,7 @@ public sealed class IntegrationLookupService
         try
         {
             resposta = await _executor.ExecuteAsync(
-                new CapabilityInvocation(operacao.Key, decision.LookupParameters, CapabilityCaller.Agent, null, sessionId, turnId.ToString(), organizationId),
+                new CapabilityInvocation(operacao.Key, decision.LookupParameters, CapabilityCaller.Agent, null, sessionId, turnId.ToString(), organizationId, businessUnitId, departmentId),
                 orcamento.Token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

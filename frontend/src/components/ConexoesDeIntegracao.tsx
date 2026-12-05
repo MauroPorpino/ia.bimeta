@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, type ApiClient } from '../api/client';
 import type { CurrentUser, IntegrationAuthType, IntegrationConnection, IntegrationConnectionTest } from '../api/types';
 import { dataHora } from '../conhecimento';
+import { nomeDaOrganizacaoNoContexto, useContextoEmpresarial } from '../contexto-empresarial';
 import {
   CAMPOS_DO_SEGREDO,
   ROTULO_AUTENTICACAO,
@@ -173,6 +174,7 @@ interface FormProps {
 function FormularioDeConexao({ api, me, conexao, onSalva, onRecarregar, mensagemInicial = null }: FormProps) {
   const nova = conexao === null;
   const organizacoes = organizacoesDe(me);
+  const { estrutura } = useContextoEmpresarial();
   const [atual, setAtual] = useState<IntegrationConnection | null>(conexao);
   const [organizacao, setOrganizacao] = useState<string>(conexao?.organizationId ?? '');
   const [chave, setChave] = useState(conexao?.key ?? '');
@@ -328,7 +330,7 @@ function FormularioDeConexao({ api, me, conexao, onSalva, onRecarregar, mensagem
               <option value="">Toda a empresa (exige administrador da empresa)</option>
               {organizacoes.map((o) => (
                 <option key={o} value={o}>
-                  Organização {o.slice(0, 8)}
+                  {nomeDaOrganizacaoNoContexto(o, estrutura)}
                 </option>
               ))}
             </select>

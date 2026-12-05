@@ -9,14 +9,23 @@ namespace IaBimeta.ContactCenter.Application;
 /// fila (atendente ou supervisor) e o fato de ser o responsável pela conversa. Estar em uma fila não dá acesso a nenhuma outra
 /// fila, unidade ou conversa do tenant, e o contexto de sistema (o worker, o Agents) passa por todas as portas.
 /// </summary>
-internal sealed record QueueAccess(RequestContext Context, ServiceQueue Queue, QueueMemberRole? Role, bool GrantedCustomerSession = false)
+internal sealed record QueueAccess(RequestContext Context, ServiceQueue Queue, QueueMemberRole? Role, bool GrantedCustomerSession = false, bool HasQueueRestrictions = true)
 {
+    /// <summary>
+    /// H06-FUN-01: supervisão de LEITURA do conteúdo pela organização, sem papel nesta fila. Exige as DUAS permissões (<see cref="Permission.QueueSupervise"/> e <see cref="Permission.QueueRead"/>) na organização da fila e a AUSÊNCIA de restrição por fila:
+    /// quem participa de alguma fila da organização fica restrito às filas dele (a restrição explícita prevalece). <see cref="HasQueueRestrictions"/> nasce VERDADEIRO: sem a verificação positiva da ausência de participações (falha de carga, contexto de
+    /// outro tipo), não há supervisão. Nunca abre escrita nem gestão: <see cref="CanWork(Guid?)"/> e <see cref="IsManager"/> não mudam.
+    /// </summary>
+    public bool OrganizationSupervision =>
+        !Outside && !HasQueueRestrictions && Context.IsAllowed(Permission.QueueSupervise, Queue.OrganizationId) && Context.IsAllowed(Permission.QueueRead, Queue.OrganizationId);
+
     /// <summary>
     /// SÓ de leitura, e SÓ no modo <c>CustomerOnly</c> (ADR 0041, D5): a sessão do item é de um contato com vínculo ATIVO para um cliente autorizado na sessão embutida, verificado agora pelo Conversations. Nessas condições o item
     /// aparece e o conteúdo pode ser lido, na organização da conexão, mesmo sem papel na fila; nada aqui abre escrita (<see cref="Outside"/> continua fechando <see cref="CanWork(QueueItem)"/>, gestão e participação).
     /// </summary>
     private bool CustomerRead(QueueItem item) =>
-        GrantedCustomerSession && Context.Principal?.Embedded is { CustomerOnly: true } escopo && item.OrganizationId == escopo.OrganizationId && Queue.OrganizationId == escopo.OrganizationId;
+        GrantedCustomerSession && Context.Principal?.Embedded is { CustomerOnly: true } escopo && item.OrganizationId == escopo.OrganizationId && Queue.OrganizationId == escopo.OrganizationId
+        && Within(item); // E06-01: a autorização por cliente NUNCA amplia a abrangência estrutural (unidade e setor) do usuário
 
     public Guid? UserId => Context.Principal?.UserId;
 
@@ -40,10 +49,16 @@ internal sealed record QueueAccess(RequestContext Context, ServiceQueue Queue, Q
     /// (TEN-2): uma fila de que o usuário não participa e que ele não lê não existe para ele. O conteúdo da conversa tem regra
     /// própria (<see cref="CanReadConversation"/>).
     /// </summary>
-    public bool CanSee(QueueItem item) => CustomerRead(item) || (CanSeeQueue && !Context.IsOutsideEmbeddedScope(item.OrganizationId));
+    public bool CanSee(QueueItem item) => CustomerRead(item) || (CanSeeQueue && !Context.IsOutsideEmbeddedScope(item.OrganizationId) && Within(item));
+
+    /// <summary>
+    /// Etapa 06 (decisão 06): os vínculos do usuário com unidades e setores RESTRINGEM o acesso dentro da organização (interseção com a permissão e com o papel na fila). Sem vínculo na organização do item, vale a
+    /// organização inteira; com vínculos, só a unidade ou o setor vinculado. Nunca amplia: é uma condição a mais.
+    /// </summary>
+    private bool Within(QueueItem item) => Context.IsWithinStructureLinks(item.OrganizationId, item.BusinessUnitId, item.DepartmentId);
 
     /// <summary>A leitura do conteúdo por cliente autorizado (<c>CustomerOnly</c>): vale para o item da sessão vinculada, em qualquer estado, e só leitura.</summary>
-    public bool CanReadConversation(QueueItem item, QueueItemStatus status, Guid? assignedUserId) => CustomerRead(item) || CanReadConversation(status, assignedUserId);
+    public bool CanReadConversation(QueueItem item, QueueItemStatus status, Guid? assignedUserId) => CustomerRead(item) || (Within(item) && CanReadConversation(status, assignedUserId));
 
     /// <summary>
     /// A fila atende o lugar onde o item diz que a conversa está (organização, unidade e setor)? Quem lê o conteúdo por uma fila não pode ler
@@ -58,7 +73,7 @@ internal sealed record QueueAccess(RequestContext Context, ServiceQueue Queue, Q
     /// Opera sobre o atendimento (devolver à fila, transferir, passar para outro atendente, devolver à IA): o responsável pela
     /// conversa ou quem a supervisiona. Um atendente comum não mexe na conversa de outro.
     /// </summary>
-    public bool CanWork(QueueItem item) => !Context.IsOutsideEmbeddedScope(item.OrganizationId) && CanWork(item.AssignedUserId);
+    public bool CanWork(QueueItem item) => !Context.IsOutsideEmbeddedScope(item.OrganizationId) && Within(item) && CanWork(item.AssignedUserId);
 
     /// <summary>
     /// A mesma regra de <see cref="CanWork(QueueItem)"/> sobre o responsável EFETIVO, o que o Conversations tem a autoridade de dizer
@@ -71,7 +86,7 @@ internal sealed record QueueAccess(RequestContext Context, ServiceQueue Queue, Q
     /// Lê o conteúdo da conversa: o responsável, o supervisor, ou um atendente da fila enquanto a conversa espera (que poderia
     /// assumi-la de qualquer modo). Quem só lê as filas da organização não lê o conteúdo por aqui.
     /// </summary>
-    public bool CanReadConversation(QueueItem item) => !Context.IsOutsideEmbeddedScope(item.OrganizationId) && CanReadConversation(item.Status, item.AssignedUserId);
+    public bool CanReadConversation(QueueItem item) => !Context.IsOutsideEmbeddedScope(item.OrganizationId) && Within(item) && CanReadConversation(item.Status, item.AssignedUserId);
 
     /// <summary>
     /// A mesma regra de <see cref="CanReadConversation(QueueItem)"/> sobre um estado de atendimento que NÃO é o gravado no item: quem a
@@ -80,6 +95,7 @@ internal sealed record QueueAccess(RequestContext Context, ServiceQueue Queue, Q
     /// </summary>
     public bool CanReadConversation(QueueItemStatus status, Guid? assignedUserId) =>
         !Outside && (IsSupervisor
+        || OrganizationSupervision
         || (UserId is not null && assignedUserId == UserId)
         || (IsMember && status == QueueItemStatus.Waiting));
 }
