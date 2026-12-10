@@ -48,6 +48,9 @@ public sealed class AuthenticationService
         _context = context;
     }
 
+    /// <summary>E071-08-03: quantas vezes a senha é validada quando a credencial muda entre a validação e a gravação da sessão (a primeira conta). Limite pequeno: a contenção real é rara.</summary>
+    private const int MaxRevalidations = 3;
+
     private LoginThrottlePolicy Policy => new(_options.MaxFailedLogins, _options.FailedLoginWindow, _options.LockoutDuration);
 
     /// <exception cref="InvalidCredentialsException">Tenant, usuário ou senha não conferem (a mesma resposta para todos os casos).</exception>
@@ -93,13 +96,60 @@ public sealed class AuthenticationService
             usuario = await _store.FindUserByEmailAsync(tenant!.TenantId, chave, cancellationToken);
         }
 
-        // Senha vazia ou além do limite nem chega ao hash (não vira custo de CPU para quem chama).
-        var verificacao = PasswordPolicy.IsWithinLimits(password)
-            ? _hasher.Verify(password!, usuario?.PasswordHash)
-            : PasswordVerification.Failed;
+        // E071-08-03: a senha é validada (PBKDF2, fora de qualquer trava) contra o hash lido, e a sessão só nasce se, SOB a trava de linha do usuário, o hash armazenado ainda é esse. Se a credencial foi substituída entre a leitura e a
+        // gravação (redefinição, troca, regravação técnica de outro login), nenhuma sessão é gravada e a senha é REVALIDADA contra o estado vigente (um número pequeno de vezes): se ainda confere, o login prossegue (equivale a ele ter
+        // vindo depois); se já não confere, é a mesma recusa e a mesma contagem de falha de um login que chegasse depois da substituição.
+        PasswordVerification verificacao;
+        var sessaoGravada = false;
+        string? token = null;
+        Session? sessao = null;
+        for (var tentativa = 0; ; tentativa++)
+        {
+            // Senha vazia ou além do limite nem chega ao hash (não vira custo de CPU para quem chama).
+            verificacao = PasswordPolicy.IsWithinLimits(password)
+                ? _hasher.Verify(password!, usuario?.PasswordHash)
+                : PasswordVerification.Failed;
 
-        // Usuário federado (Embedded, ADR 0039) nunca entra por senha, nem que alguém grave um hash para ele: a mesma recusa de credencial.
-        if (verificacao == PasswordVerification.Failed || usuario is null || usuario.AuthMode == UserAuthMode.Federated || usuario.Status != UserStatus.Active)
+            // Usuário federado (Embedded, ADR 0039) nunca entra por senha, nem que alguém grave um hash para ele: a mesma recusa de credencial.
+            if (verificacao == PasswordVerification.Failed || usuario is null || usuario.AuthMode == UserAuthMode.Federated || usuario.Status != UserStatus.Active)
+            {
+                break;
+            }
+
+            // P1-05: a autenticação começou em "agora" (instante gravado na sessão). Antes de gravar, reconfere o estado PERSISTIDO da empresa (a leitura do início pode estar velha: o hash da senha leva tempo): suspensa ou
+            // reativada depois do início da autenticação, a mesma recusa de credencial.
+            if (!await TenantStillValidAsync(tenant!.TenantId, agora, cancellationToken))
+            {
+                throw new InvalidCredentialsException();
+            }
+
+            var (tokenDaTentativa, hashDoToken) = SessionTokens.Generate();
+            var candidata = Session.Create(tenant.TenantId, usuario.Id, hashDoToken, agora, _options.SessionLifetime);
+            var criacao = await _store.AddSessionAsync(candidata, usuario.PasswordHash, cancellationToken);
+            if (criacao == SessionAddOutcome.Created)
+            {
+                (token, sessao, sessaoGravada) = (tokenDaTentativa, candidata, true);
+                break;
+            }
+
+            if (criacao == SessionAddOutcome.UserNotActive)
+            {
+                // O usuário foi desativado entre a verificação da senha e a gravação da sessão: a mesma recusa de credencial (com a negação na trilha e sem contar falha de senha: a senha conferia).
+                await DenyAsync(tenant.TenantId, usuario.Id, cancellationToken);
+                throw new InvalidCredentialsException();
+            }
+
+            if (tentativa + 1 >= MaxRevalidations)
+            {
+                // Contenção esgotada com a senha ainda conferindo: recusa SEM contar falha de senha, com a negação na trilha.
+                await DenyAsync(tenant.TenantId, usuario.Id, cancellationToken);
+                throw new InvalidCredentialsException();
+            }
+
+            usuario = await _store.FindUserByEmailAsync(tenant.TenantId, chave!, cancellationToken);
+        }
+
+        if (!sessaoGravada)
         {
             // A contagem vem primeiro: é a proteção, e não pode depender de a trilha de auditoria estar disponível.
             var bloqueou = chave is not null
@@ -128,34 +178,21 @@ public sealed class AuthenticationService
             throw new InvalidCredentialsException();
         }
 
-        // P1-05: a autenticação começou em "agora" (instante gravado na sessão). Antes de gravar, reconfere o estado PERSISTIDO da empresa (a leitura do início pode estar velha: o hash da senha leva tempo): suspensa ou
-        // reativada depois do início da autenticação, a mesma recusa de credencial.
-        if (!await TenantStillValidAsync(tenant!.TenantId, agora, cancellationToken))
-        {
-            throw new InvalidCredentialsException();
-        }
-
-        var (token, hash) = SessionTokens.Generate();
-        var sessao = Session.Create(tenant.TenantId, usuario.Id, hash, agora, _options.SessionLifetime);
-        if (!await _store.AddSessionAsync(sessao, cancellationToken))
-        {
-            // O usuário foi desativado entre a verificação da senha e a gravação da sessão: a mesma recusa de credencial.
-            throw new InvalidCredentialsException();
-        }
-
+        // Daqui em diante a sessão está gravada (a credencial validada era a vigente sob a trava), o usuário e o token são os da tentativa que a criou.
         // Depois da gravação, a conferência final: uma suspensão (com as revogações em lote) e a reativação podem ter acontecido entre a primeira conferência e a gravação, e a sessão nova não estaria entre as revogadas.
         // Ela é revogada na hora e o login recusado (a validação a cada requisição também a recusa: sessão iniciada antes da reativação nunca vale).
-        if (!await TenantStillValidAsync(tenant.TenantId, agora, cancellationToken))
+        if (!await TenantStillValidAsync(tenant!.TenantId, agora, cancellationToken))
         {
-            await _store.RevokeSessionAsync(tenant.TenantId, sessao.Id, _clock.GetUtcNow(), cancellationToken);
+            await _store.RevokeSessionAsync(tenant.TenantId, sessao!.Id, _clock.GetUtcNow(), cancellationToken);
 
             throw new InvalidCredentialsException();
         }
 
         if (verificacao == PasswordVerification.SuccessRehashNeeded)
         {
-            // Os parâmetros do hash melhoraram desde que a senha foi gravada: regrava com os atuais.
-            await _store.UpdatePasswordHashAsync(tenant.TenantId, usuario.Id, _hasher.Hash(password!), cancellationToken);
+            // Os parâmetros do hash melhoraram desde que a senha foi gravada: regrava com os atuais. E071-08-03: SÓ se o hash armazenado ainda é o validado (UPDATE condicional): uma redefinição, troca ou regravação concorrente que o
+            // substituiu nunca é desfeita por esta validação obsoleta (a regravação é otimização e não é repetida; o próximo login a refaz).
+            await _store.UpdatePasswordHashAsync(tenant.TenantId, usuario!.Id, usuario.PasswordHash, _hasher.Hash(password!), cancellationToken);
         }
 
         if (contagem is not null && contagem.FailedCount > 0)
@@ -165,12 +202,15 @@ public sealed class AuthenticationService
 
         await _audit.WriteForAuthenticationAsync(
             tenant.TenantId,
-            usuario.Id,
-            new AuditEntry("identity.login", "session", sessao.Id.ToString(), AuditOutcome.Success),
+            usuario!.Id,
+            new AuditEntry("identity.login", "session", sessao!.Id.ToString(), AuditOutcome.Success),
             cancellationToken);
 
-        return new LoginResult(token, sessao.ExpiresAt);
+        return new LoginResult(token!, sessao.ExpiresAt);
     }
+
+    private Task DenyAsync(TenantId tenantId, Guid userId, CancellationToken cancellationToken) =>
+        _audit.WriteForAuthenticationAsync(tenantId, userId, new AuditEntry("identity.login", "user", userId.ToString(), AuditOutcome.Denied), cancellationToken);
 
     /// <summary>A empresa continua operacional e NÃO foi reativada depois do início desta autenticação (estado persistido, sem rastreamento). Sem a porta registrada (host sem o Tenancy) vale o estado lido no início.</summary>
     private async Task<bool> TenantStillValidAsync(TenantId tenantId, DateTimeOffset authenticationStartedAt, CancellationToken cancellationToken)

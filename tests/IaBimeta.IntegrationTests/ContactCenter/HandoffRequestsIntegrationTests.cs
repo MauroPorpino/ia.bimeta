@@ -95,7 +95,7 @@ public sealed class HandoffRequestsIntegrationTests(PostgresFixture banco)
         var c = await CenarioDeConversas.CriarAsync(banco, "hfgerente");
         var fila = await c.CriarFilaAsync();
         var sessao = await c.NovaConversaAsync();
-        var gerente = await c.NovoAgenteAsync(banco, papel: IaBimeta.Identity.Domain.Role.Manager);
+        var gerente = await c.NovoAgenteAsync(banco, papel: IaBimeta.Identity.Domain.Role.Attendant); // D07.1-1: quem gere a conversa por padrão é o Atendente (o Supervisor só com concessão individual)
 
         var resultado = await PedirAsync(c, sessao, fila.Id, motivo: "customer-asked", contexto: gerente.Contexto);
 

@@ -33,7 +33,7 @@
 | Proteção do **último administrador** utilizável | A | ADR 0042 §7 |
 | Primeiro acesso por token de uso único (até 24 h, nunca em log) | A | ADR 0042 §8 |
 | Tenant sem linha de política = empresa anterior à Etapa 01 (ilimitada e habilitada) | IC | ADR 0042 (compatibilidade); aprovação expressa do valor padrão não localizada |
-| **Licenciamento progressivo cumulativo por faixas de usuários** (DE-E07-014) | PD | Mencionado pelo responsável em 30/11/2026; **conteúdo não localizado**; a regra implementada é um **limite único**, que não equivale a essa decisão |
+| **Licenciamento progressivo cumulativo por faixas de usuários** (DE-E07-014) | PD | Mencionado pelo responsável em 30/11/2026; **conteúdo não localizado**; a regra implementada é um **limite único**, que não equivale a essa decisão | **[06/12/2026: mecanismo registrado em DE-E07-014.1 a 014.17 (§6A); valores comerciais seguem pendentes]**
 
 ## 3. Administração da plataforma (Etapa 02, ADR 0043)
 
@@ -105,11 +105,36 @@ As cinco regras que estavam como "implementadas, aprovação a confirmar" foram 
 
 A quarta auditoria do Codex (REPROVADA; R4-01 a R4-09) **não criou regra empresarial nova**. Esclarece como as regras existentes se aplicam: (a) **propriedade administrativa e abrangência operacional são conceitos independentes** (a organização responsável não opera um setor fora da abrangência configurada; DE-E06-013, DE-E06-004); (b) **nenhuma operação humana nova** de atendimento (assumir, atribuir, liberar, devolver à IA, transferir, encerrar, responder) é efetivada em contexto inativo ou fora da abrangência, e a intenção anterior à reativação ou à restauração da abrangência **não** é efetivada automaticamente (DE-E06-008, 019, 020); (c) com a responsável inativa, alterar a abrangência exige o nível do tenant se o estado anterior ou o resultante é compartilhado (DE-E06-018). Situação: **corrigido pelo implementador; reauditoria independente pendente** (ETAPA-06 §11; ADR 0044 §15). A decisão que ficou a confirmar (`priority` e `customer-link` sem o bloqueio estrutural) foi **tomada em 01/12/2026: DE-E06-022 e DE-E06-023** (acima; ETAPA-06 §12).
 
-**Restrição provisória que permanece:** administrador **restrito por vínculo não admite nem cria usuário** na organização onde é restrito (BL-38), até a Etapa 07.
+**Complemento (08/12/2026, DE-E07-A04):** a associação de pessoa **existente** a uma organização por administrador autorizado **apenas no destino** é feita pela localização por **e-mail completo**, sem ampliar a visibilidade geral de usuários e sem vaga nova (ver ETAPA-07 §3).
+
+**Ratificação (09/12/2026, DE-E07-A04):** somente usuários **ativos** recebem uma primeira associação a outra organização (em qualquer contrato), e a pessoa associada é a **identidade confirmada** pelo administrador; nenhuma regra nova.
+
+**Restrição provisória que permanece (até a implementação da DE-E07-A03, 06/12/2026):** administrador **restrito por vínculo não admite nem cria usuário** na organização onde é restrito (BL-38), até a Etapa 07.
 
 ## 6. Atendimento humano e canais (já existentes; escopo das Etapas 07 e 08)
 
-Regras vigentes no código e nos ADRs 0006 a 0032 (fila, atribuição, transferência IA↔humano, modelos de mensagem, mídia, janela de 24 h do WhatsApp). **A aprovação empresarial das regras de filas, atendentes e supervisão da Etapa 07 não foi recuperada** (seção 10). O que for implementado antes dessa recuperação conta como **IC**.
+Regras vigentes no código e nos ADRs 0006 a 0032 (fila, atribuição, transferência IA↔humano, modelos de mensagem, mídia, janela de 24 h do WhatsApp). **A aprovação empresarial das regras de filas, atendentes e supervisão da Etapa 07 não foi recuperada** (seção 10). O que for implementado antes dessa recuperação conta como **IC**. **Atualização 06/12/2026: as regras de filas, atendentes, supervisão e licenciamento da Etapa 07 foram reconstruídas e registradas na §6A (aprovadas, não implementadas).**
+
+## 6A. Etapa 07 — Gestão de Usuários, Licenciamento e Operações de Atendimento (decisões reconstruídas em 06/12/2026; **as de usuários e administração descentralizada (A01–A04) implementadas e homologadas na 07.1, encerrada em 09/12/2026; as demais não implementadas**)
+
+Texto integral, campos da DG-003 e rastreabilidade: [ETAPA-07-USUARIOS-LICENCIAMENTO-ATENDIMENTO.md](operations/ETAPA-07-USUARIOS-LICENCIAMENTO-ATENDIMENTO.md) §3 a §8. Classes: **AI** (aprovada individualmente), **AA** (abrangida pela aprovação antecipada de 06/12/2026), **ER** (exemplo ilustrativo), **RT** (recomendação técnica, não aprovada). Aqui só o índice normativo.
+
+| Regra (resumo) | Id | Classe |
+|---|---|---|
+| Cadastro com nome, e-mail e perfil; permissões geradas pelo perfil; organização única selecionada automaticamente; unidades e setores opcionais; sem ampliar a autoridade de quem cadastra | DE-E07-A01 | AI (05/12) |
+| Quatro perfis preservados; permissões híbridas com **restrição prevalecendo**; perfis distintos por organização; sem perfis personalizados; Supervisor só com supervisão; **uma licença por pessoa no tenant** | DE-E07-A02 | AI (05/12) |
+| Administração descentralizada: cadastro, concessões e vínculos restritivos **numa só transação**; sem aprovação superior obrigatória; revogação local preserva o resto; desativação/alteração global exige autoridade sobre todos os vínculos (complementa DE-E06-017; BL-38) | DE-E07-A03 | AI (05/12) |
+| Associação de **usuário existente** por **e-mail completo** (localização só para associar, sem ampliar a visibilidade; mesma pessoa, mesma licença, nenhuma vaga nova; confirmação, motivo e auditoria; acessos anteriores preservados) | DE-E07-A04 | AI (08/12) |
+| **Associação organizacional × provisionamento pelo operador (09/12/2026, Alternativa A ratificada):** a regra "só pessoa **ativa** recebe a primeira associação a outra organização" vale para a associação organizacional dentro do tenant (todo contrato que chega ao `SetRoleAsync`); o **provisionamento pelo operador da plataforma** (`PlatformOperatorService.SetRoleAsync`, `PlatformPermissionManage`) é outro contrato e permanece **fora** dessa regra. A referência de associação é **assinada, não cifrada**; com várias instâncias, a chave `Identity:AssociationReferenceKey` deve ser segura e compartilhada | DE-E07-A04 (ratificação); PLANO 07.1 §29.4 | técnica/empresarial |
+| **Gestão de usuários da 07.1 homologada (09/12/2026):** as regras de cadastro simplificado, administração descentralizada por organização/unidade/setor, associação por e-mail completo, permissões individuais com motivo e auditoria de usuários estão **implementadas, homologadas pelo proprietário e encerradas**; a interface só orienta (pré-seleção de vínculo pelo vínculo oficial de quem opera; abrangência indisponível nunca é apresentada como integral) e **o servidor continua sendo a única autoridade** | DE-E07-A01 a A04; PLANO 07.1 §30 e §31 | técnica/empresarial |
+| **Licenciamento:** cobrança por licenças contratadas; faixas **progressivas cumulativas** (preço marginal); gestão comercial completa **na Etapa 07** (financeiro na 12); tabelas versionadas e imutáveis; reajustes simulados e confirmados; uma condição especial por vez; ampliação imediata com aceitação (autocontratação por política da BImeta); redução **programada** que nunca desativa usuários; experimentação sem cartão e sem conversão automática; histórico por data de referência; "Meu licenciamento" com permissões separadas; permissões comerciais da BImeta separadas; alterações conflitantes resolvidas expressamente; clientes existentes sem cobrança automática; vencimento suspende a operação sem remover suspensões independentes; cancelamento programado sem excluir dados; cobrança proporcional simulada | DE-E07-014.1 a 014.17 | **Aprovada individualmente** (conversas de coordenação de 05–06/12/2026; classe corrigida em 06/12/2026, Prompt 02); **nenhum valor comercial aprovado (ER)** |
+| Atendente é **habilitação** de usuário existente (sem licença adicional); equipes opcionais; filas múltiplas com fila geral inicial; abrangência exclusiva, organizacional, compartilhada ou global; distribuição (manual, supervisor, circular, **menor carga como padrão**); disponibilidade (Disponível, Em pausa, Indisponível, Desconectado), horário 24 h por padrão e presença compartilhada | DE-E07-C01 a C06 | AI |
+| Capacidade simultânea **padrão 5** por usuário, com limites opcionais por fila e global, menor percentual de ocupação, pendências sem atendente não contam | DE-E07-C07 | Antecipada (inclui a proposta anterior) |
+| Prioridades (Urgente, Alta, **Normal**, Baixa); transferências transacionais no mesmo tenant; recuperação operacional **sem exceção aos bloqueios da Etapa 06** (DE-E06-019 a 023) | DE-E07-C08 a C10 | AA |
+| Supervisão por consulta, com permissões adicionais para operar; painel de indicadores sem duplicidade e restrito à abrangência; SLA opcional por fila e prioridade; **resposta da IA não é primeira resposta humana** | DE-E07-D01 a D03 | AA |
+| Transição humano↔IA na mesma sessão (Conversations é a autoridade); Standalone e Embedded com as mesmas regras, sem sessão ou licença duplicada | DE-E07-E01, E02 | AA |
+
+**Pendências:** PI-01 a PI-08 e D-01 a D-12 do documento da etapa (entre elas: fórmulas do SLA, valores comerciais, retenção após cancelamento, ADRs de autocontratação, suspensão comercial e distribuição automática). **As DE-E07-001 a 013 originais continuam não recuperadas.** **Revisão 3 (06/12/2026):** oito decisões aprovadas (DE-E07-G01 a G08; [ETAPA-07 §20](operations/ETAPA-07-USUARIOS-LICENCIAMENTO-ATENDIMENTO.md)): **G03** (recuperação expressa de atendimentos antigos) e **G05** (redução bloqueada por ocupação) são decisões **empresariais**; as demais são diretrizes arquiteturais; PI-09, PI-12, PI-14 e PI-15 encerradas.
 
 ## 7. Agentes, workflows, conhecimento e integrações
 
@@ -127,8 +152,8 @@ BL-28 (2FA dos operadores da plataforma); BL-38 (administrador restrito não adm
 
 | Id | Assunto | Situação |
 |---|---|---|
-| RN-P1 | 14 decisões empresariais da Etapa 07 | **Não recuperadas** (ver [HISTORICO-DECISOES.md](HISTORICO-DECISOES.md) §4) |
-| RN-P2 | Licenciamento progressivo por faixas (DE-E07-014) | Parcialmente recuperada (só a existência e o tema) |
+| RN-P1 | 14 decisões empresariais da Etapa 07 | **Não recuperadas** (ver [HISTORICO-DECISOES.md](HISTORICO-DECISOES.md) §4) | **Atualização 06/12/2026: as DE-E07-001 a 013 originais seguem não recuperadas; decisões reconstruídas em §6A (ids com sufixo).**
+| RN-P2 | Licenciamento progressivo por faixas (DE-E07-014) | **Mecanismo registrado em 06/12/2026 (DE-E07-014.1 a 014.17); tabelas, faixas e valores reais seguem pendentes (PI-06).** Anterior: Parcialmente recuperada (só a existência e o tema) |
 | RN-P3 | Regras da Etapa 12 (consumo, custo, financeiro) | Não recuperadas |
 | RN-P4 | Regras das Etapas 08 a 11 | Só escopo do roadmap; sem decisões empresariais registradas |
 | RN-P5 | Ratificação dos itens da seção 5.2 | **Resolvida em 30/11/2026** (aprovação empresarial das cinco ratificações, DE-E06-013 a 017). A conclusão técnica continua dependendo de reauditoria e homologação |
@@ -143,3 +168,13 @@ BL-28 (2FA dos operadores da plataforma); BL-38 (administrador restrito não adm
 **Nenhuma regra empresarial aprovada foi alterada.** A tabela consolidada das decisões vigentes (estrutura e setores compartilhados; vínculos, permissões e abrangências; bloqueios operacionais; autorização dos supervisores; CNPJ e suas exceções; confirmações sensíveis; atomicidade da auditoria; motivos predefinidos) está em `docs/operations/ETAPA-06-ESTRUTURA-EMPRESARIAL.md` §22.2, com a fonte normativa de cada uma. **Decisões revisadas, com o histórico preservado:** DE-E06-003 (duplicidade de CNPJ: de "só aviso" para recusa, 03/12/2026, H06-RN-01) e o motivo das confirmações sensíveis de usuário (de texto livre em aberto para código predefinido, 05/12/2026, alternativa B).
 
 **Novas diretrizes aprovadas em 05/12/2026 (não implementadas):** configuração inicial simplificada com personalização progressiva ([ESTRATEGIA-EMPRESARIAL.md](ESTRATEGIA-EMPRESARIAL.md) §13; detalhada na Etapa 07) e pragmatismo/proporcionalidade como diretriz de método ([METODOLOGIA.md](METODOLOGIA.md) §10).
+
+> **07/12/2026 (implementação B2):** a restrição provisória do BL-38 foi **substituída tecnicamente** por admissão transacional com vínculos; aguarda auditoria, **não encerrada**. Supervisor sem `ConversationManage` por padrão (D07.1-1); ver PLANO §19.
+
+> **07/12/2026 (regras após a auditoria B1/B2):** um administrador restrito (ex.: unidade U1) não adiciona nem remove vínculo, nem altera perfil, de quem tem vínculos fora da sua abrangência; a administração local exige autoridade sobre a organização alterada (abrangência anterior e resultante) e não sobre as não afetadas; as operações globais exigem autoridade sobre todos os contextos. D07.1-4: o Supervisor não recebe `ConversationManage` automaticamente. Ver PLANO §21.
+
+> **07/12/2026 (regras após a reauditoria):** nenhuma operação administrativa de escrita (inclusive Embedded e mapeamentos) é efetivada com autoridade revogada antes da admissão efetiva; uma alteração local que restaure permissão de tenant exige cobertura de tenant; uma credencial validada permanece vinculada à sua efetivação (validação obsoleta não sobrescreve credencial redefinida nem cria sessão). Ver PLANO §22.
+
+> **08/12/2026 (regra após a 3.ª auditoria):** toda operação administrativa **global** exige autoridade compatível com a abrangência efetiva **completa** do alvo, inclusive o alcance herdado de concessão de tenant: um administrador restrito por vínculos não a realiza sobre quem alcança organizações ou unidades fora da sua abrangência. Ver PLANO §23.
+
+> **08/12/2026 (regra após a 4.ª auditoria):** nenhum ganho efetivo de autoridade, direto ou indireto, ultrapassa simultaneamente as permissões efetivas **e** a abrangência estrutural do responsável: um ganho de permissão de tenant exige, além da posse nominal, o alcance estrutural completo sobre o estado resultante do alvo. Ver PLANO §24.

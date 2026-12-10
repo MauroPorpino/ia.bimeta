@@ -81,4 +81,19 @@ public static class EffectivePermissions
 
         return resultado;
     }
+
+    /// <summary>
+    /// E071-08-02: o que o usuário PASSA a ter que não tinha, comparando duas listas efetivas (ambas calculadas por <see cref="Compute"/>, o único interpretador). Uma permissão resultante é ganho se o estado anterior não a tinha NO MESMO ESCOPO
+    /// nem em escopo que a cobrisse: a de organização é coberta por uma de tenant da mesma permissão; a de tenant só por outra de tenant. Assim remover uma restrição de organização que voltava a liberar uma concessão de TENANT é um ganho de escopo do tenant
+    /// (cobre também as organizações futuras), e uma concessão de organização que o tenant já dava não é ganho.
+    /// </summary>
+    public static IReadOnlyList<PermissionGrant> Gained(IReadOnlyList<PermissionGrant> before, IReadOnlyList<PermissionGrant> after)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+
+        return after
+            .Where(g => !before.Any(b => b.Permission == g.Permission && (b.OrganizationId is null || b.OrganizationId == g.OrganizationId)))
+            .ToList();
+    }
 }

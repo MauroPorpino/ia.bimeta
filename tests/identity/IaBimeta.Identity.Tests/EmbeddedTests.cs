@@ -255,7 +255,8 @@ public class EmbeddedDomainTests
     {
         var org = Guid.NewGuid();
         var outra = Guid.NewGuid();
-        var concessoes = RolePermissions.Expand(Role.Manager, org)
+        // D07.1-1: o teto de 6 permissões inclui ConversationManage, que o Atendente tem por padrão (o Supervisor, agora, só por concessão individual expressa).
+        var concessoes = RolePermissions.Expand(Role.Attendant, org)
             .Concat(RolePermissions.Expand(Role.OrganizationAdmin, outra))
             .Concat(RolePermissions.Expand(Role.OrganizationAdmin, null));
 
@@ -266,6 +267,12 @@ public class EmbeddedDomainTests
         Assert.All(filtradas, g => Assert.Contains(g.Permission, EmbeddedSessionPolicy.AllowedPermissions));
         Assert.DoesNotContain(filtradas, g => g.Permission is Permission.StructureManage or Permission.UserRead or Permission.UserManage or Permission.WorkflowRead or Permission.IntegrationRead or Permission.EmbedManage or Permission.AuditRead or Permission.SystemOperation);
         Assert.Equal(6, filtradas.Count);
+        Assert.Contains(filtradas, g => g.Permission == Permission.ConversationManage);
+
+        // O Supervisor (padrão sem ConversationManage) fica com 5 no teto: ninguém ganhou permissão, e a sessão FullAttendant dele não opera atendimento sem a concessão expressa.
+        var supervisor = EmbeddedSessionPolicy.Filter(RolePermissions.Expand(Role.Manager, org), org);
+        Assert.Equal(5, supervisor.Count);
+        Assert.DoesNotContain(supervisor, g => g.Permission == Permission.ConversationManage);
     }
 
     [Fact]
@@ -941,7 +948,8 @@ public class EmbeddedServicesTests
             c.Dados.Ajustes.Add(UserPermissionOverride.Create(c.Tenant.TenantId, gerente.Id, c.Organizacao, p, OverrideEffect.Grant, c.Relogio.GetUtcNow(), null));
         }
 
-        c.Dados.Ajustes.Add(UserPermissionOverride.Create(c.Tenant.TenantId, gerente.Id, c.Organizacao, Permission.ConversationManage, OverrideEffect.Deny, c.Relogio.GetUtcNow(), null));
+        // D07.1-1: o Supervisor já não tem ConversationManage por padrão, então a restrição que prova a precedência no Embedded recai sobre uma permissão que ele TEM e que o teto admite (QueueRead).
+        c.Dados.Ajustes.Add(UserPermissionOverride.Create(c.Tenant.TenantId, gerente.Id, c.Organizacao, Permission.QueueRead, OverrideEffect.Deny, c.Relogio.GetUtcNow(), null));
         var ticket = await c.Tickets.IssueLaunchTicketAsync(c.Integracao, c.Pedido("u-g", Verifier));
         var troca = await c.Troca.ExchangeAsync(ticket.Ticket, Verifier, "https://erp.exemplo.com.br");
 
@@ -950,8 +958,32 @@ public class EmbeddedServicesTests
         Assert.NotNull(principal);
         Assert.All(principal!.Permissions, g => Assert.Contains(g.Permission, EmbeddedSessionPolicy.AllowedPermissions));
         Assert.DoesNotContain(principal.Permissions, g => g.Permission is Permission.UserManage or Permission.UserStatusManage or Permission.UserPermissionManage or Permission.ConsentManage or Permission.QueueManage or Permission.ChannelManage);
-        Assert.DoesNotContain(principal.Permissions, g => g.Permission == Permission.ConversationManage); // a restrição individual vale também no Embedded
+        Assert.DoesNotContain(principal.Permissions, g => g.Permission == Permission.QueueRead); // a restrição individual vale também no Embedded
+        Assert.DoesNotContain(principal.Permissions, g => g.Permission == Permission.ConversationManage); // e o Supervisor sem concessão expressa não opera atendimento (D07.1-1)
         Assert.Contains(principal.Permissions, g => g.Permission == Permission.ConversationRead);
+    }
+
+    [Fact]
+    public async Task D07_1_1_Supervisor_so_opera_atendimento_na_sessao_FullAttendant_com_concessao_individual_expressa()
+    {
+        var c = new Cenario(ProvisioningMode.MappedOnly);
+        var semConcessao = c.NovoUsuario("s1@exemplo.com", Role.Manager);
+        var comConcessao = c.NovoUsuario("s2@exemplo.com", Role.Manager);
+        c.Embedded.Vinculos.Add(ExternalIdentity.Create(c.Tenant.TenantId, c.Conexao.Id, "u-s1", semConcessao.Id, IdentitySource.Mapped, c.Relogio.GetUtcNow(), null));
+        c.Embedded.Vinculos.Add(ExternalIdentity.Create(c.Tenant.TenantId, c.Conexao.Id, "u-s2", comConcessao.Id, IdentitySource.Mapped, c.Relogio.GetUtcNow(), null));
+        c.Dados.Ajustes.Add(UserPermissionOverride.Create(c.Tenant.TenantId, comConcessao.Id, c.Organizacao, Permission.ConversationManage, OverrideEffect.Grant, c.Relogio.GetUtcNow(), null));
+
+        var t1 = await c.Tickets.IssueLaunchTicketAsync(c.Integracao, c.Pedido("u-s1", Verifier));
+        var p1 = await c.Autenticador.AuthenticateAsync((await c.Troca.ExchangeAsync(t1.Ticket, Verifier, "https://erp.exemplo.com.br")).Token);
+        var t2 = await c.Tickets.IssueLaunchTicketAsync(c.Integracao, c.Pedido("u-s2", Verifier));
+        var p2 = await c.Autenticador.AuthenticateAsync((await c.Troca.ExchangeAsync(t2.Ticket, Verifier, "https://erp.exemplo.com.br")).Token);
+
+        Assert.NotNull(p1);
+        Assert.NotNull(p2);
+        Assert.DoesNotContain(p1!.Permissions, g => g.Permission == Permission.ConversationManage);
+        Assert.Contains(p1.Permissions, g => g.Permission == Permission.ConversationRead);
+        Assert.Contains(p2!.Permissions, g => g.Permission == Permission.ConversationManage && g.OrganizationId == c.Organizacao); // a concessão expressa continua valendo, dentro do teto
+        Assert.All(p2.Permissions, g => Assert.Contains(g.Permission, EmbeddedSessionPolicy.AllowedPermissions));
     }
 
     [Fact]

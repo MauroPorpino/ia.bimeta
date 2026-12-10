@@ -36,6 +36,35 @@ public sealed class DuplicateUserEmailException : Exception
 }
 
 /// <summary>
+/// DE-E07-A04: a pessoa existe, mas não pode ser associada por este caminho: já tem acesso à organização de destino (<c>association-already-member</c>) ou não está ativa (<c>association-not-eligible</c>; a situação exata não é revelada).
+/// A associação nunca reativa, readmite nem renova token.
+/// </summary>
+public sealed class UserNotEligibleForAssociationException : Exception
+{
+    public UserNotEligibleForAssociationException(string code)
+        : base(code == AlreadyMemberCode ? "Esta pessoa já tem acesso a esta organização." : "Esta pessoa não pode ser associada por este caminho.")
+    {
+        Code = code;
+    }
+
+    public const string AlreadyMemberCode = "association-already-member";
+    public const string NotEligibleCode = "association-not-eligible";
+
+    public string Code { get; }
+}
+
+/// <summary>
+/// E071-18-01: a identificação confirmada não vale mais (referência ausente, adulterada, vencida, de outro contexto ou cuja pessoa mudou de e-mail). Uma única resposta para qualquer defeito, sem dizer qual: o administrador identifica e confirma de novo.
+/// </summary>
+public sealed class AssociationConfirmationInvalidException : Exception
+{
+    public AssociationConfirmationInvalidException()
+        : base("A identificação da pessoa não vale mais. Consulte o e-mail de novo e confirme.")
+    {
+    }
+}
+
+/// <summary>
 /// O recurso não existe no tenant ou o usuário não pode nem enxergá-lo. As duas situações são indistinguíveis de
 /// propósito, para não revelar a existência do recurso (TEN-2).
 /// </summary>

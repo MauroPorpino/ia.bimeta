@@ -1,61 +1,26 @@
 /**
- * Motivos PREDEFINIDOS das confirmações sensíveis de usuário (decisão de 05/12/2026, alternativa B): nada de texto livre. O backend (`SensitiveOperation`) é a autoridade e recusa qualquer código fora da lista da operação;
- * aqui ficam só as descrições em português. A lista é fixa (sem módulo administrativo).
+ * Motivos PREDEFINIDOS das confirmações sensíveis de usuário (decisão de 05/12/2026, alternativa B): nada de texto livre.
+ * 07.1 B3 (complementação): o BACKEND é a fonte única — códigos, descrições e a associação entre motivo e operação vêm de `GET /users/sensitive-reasons`
+ * (`SensitiveOperation`). Este arquivo NÃO mantém lista de motivos: só os tipos e as funções que leem o catálogo recebido. Sem o catálogo, nenhuma operação que exija motivo é oferecida.
  */
 export interface MotivoOpcao {
   codigo: string;
   descricao: string;
 }
 
-const OUTRO: MotivoOpcao = { codigo: 'outro', descricao: 'Outro motivo' };
+/** A forma do catálogo oficial devolvido pelo servidor. */
+export interface CatalogoDeMotivos {
+  operations: Array<{ kind: string; reasons: Array<{ code: string; description: string }> }>;
+}
 
-export const MOTIVOS = {
-  desativar: [
-    { codigo: 'saiu-da-empresa', descricao: 'A pessoa saiu da empresa' },
-    { codigo: 'afastamento', descricao: 'Afastamento temporário' },
-    { codigo: 'solicitacao-do-usuario', descricao: 'Solicitação do próprio usuário' },
-    { codigo: 'erro-de-cadastro', descricao: 'Erro de cadastro' },
-    OUTRO,
-  ],
-  perfil: [
-    { codigo: 'mudanca-de-funcao', descricao: 'Mudança de função' },
-    { codigo: 'reorganizacao', descricao: 'Reorganização da equipe' },
-    { codigo: 'correcao-de-cadastro', descricao: 'Correção de cadastro' },
-    OUTRO,
-  ],
-  desvincular: [
-    { codigo: 'saiu-da-organizacao', descricao: 'A pessoa saiu da organização' },
-    { codigo: 'reorganizacao', descricao: 'Reorganização da equipe' },
-    { codigo: 'correcao-de-cadastro', descricao: 'Correção de cadastro' },
-    OUTRO,
-  ],
-  permissao: [
-    { codigo: 'necessidade-operacional', descricao: 'Necessidade operacional' },
-    { codigo: 'reducao-de-acesso', descricao: 'Redução de acesso' },
-    { codigo: 'correcao-de-cadastro', descricao: 'Correção de cadastro' },
-    OUTRO,
-  ],
-  sessoes: [
-    { codigo: 'suspeita-de-vazamento', descricao: 'Suspeita de vazamento de acesso' },
-    { codigo: 'aparelho-perdido', descricao: 'Aparelho perdido ou roubado' },
-    { codigo: 'troca-de-acesso', descricao: 'Troca de acesso' },
-    OUTRO,
-  ],
-  vinculo: [
-    { codigo: 'reorganizacao', descricao: 'Reorganização da equipe' },
-    { codigo: 'mudanca-de-funcao', descricao: 'Mudança de função' },
-    { codigo: 'correcao-de-cadastro', descricao: 'Correção de cadastro' },
-    OUTRO,
-  ],
-} satisfies Record<string, MotivoOpcao[]>;
+/** As operações sensíveis do catálogo (os nomes são os `kind` do servidor). */
+export type OperacaoSensivel = 'deactivate' | 'roleChange' | 'roleRevoke' | 'permission' | 'sessions' | 'linkRemoval';
 
-/** A descrição em português de um código (para exibir o que a trilha guardou). Código desconhecido volta como está. */
-export function descricaoDoMotivo(codigo: string): string {
-  for (const lista of Object.values(MOTIVOS)) {
-    const achado = lista.find((m) => m.codigo === codigo);
-    if (achado) {
-      return achado.descricao;
-    }
-  }
-  return codigo;
+export const MENSAGEM_DE_CATALOGO_INDISPONIVEL =
+  'Não foi possível carregar a lista oficial de motivos. A operação fica indisponível até o catálogo ser carregado; tente novamente.';
+
+/** Os motivos de uma operação, na ordem do servidor; nulo se o catálogo não está disponível ou não traz a operação (nunca uma lista de reserva). */
+export function motivosDa(catalogo: CatalogoDeMotivos | null, operacao: OperacaoSensivel): MotivoOpcao[] | null {
+  const achada = catalogo?.operations.find((o) => o.kind === operacao);
+  return achada ? achada.reasons.map((r) => ({ codigo: r.code, descricao: r.description })) : null;
 }

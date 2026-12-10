@@ -72,8 +72,12 @@ public sealed class SenhaESessoesApiTests(PostgresFixture banco)
     private static async Task<ProblemaDto> ProblemaAsync(HttpResponseMessage resposta) =>
         (await resposta.Content.ReadFromJsonAsync<ProblemaDto>())!;
 
-    private static async Task<List<EventoDto>> EventosAsync(ApiServer api, string token, string operacao) =>
-        await api.LerAsync<List<EventoDto>>(token, $"/audit-events?take=200&operation={operacao}");
+    private static async Task<List<EventoDto>> EventosAsync(ApiServer api, string token, string operacao)
+    {
+        // BL-60 (07.1 B1): os eventos de sucesso da emissão e da revogação chegam à trilha pela outbox, entregue pelo Worker; aqui a entrega é feita como ele a faz.
+        await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarTodaAuditoriaAsync(api);
+        return await api.LerAsync<List<EventoDto>>(token, $"/audit-events?take=200&operation={operacao}");
+    }
 
     // Trocar a própria senha
 

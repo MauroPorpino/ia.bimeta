@@ -48,6 +48,7 @@ public sealed class AtomicidadeDaAuditoriaDeConfirmacaoTests(PostgresFixture ban
     public async Task A_operacao_e_o_registro_da_confirmacao_sao_confirmados_juntos_e_a_trilha_recebe_o_motivo_na_entrega()
     {
         var s = await MontarAsync();
+        _ = await EntregarAsync(s); // BL-60 (07.1 B1): o preparo (criar o alvo) deixa o evento dele na outbox; o Worker ja o teria entregue. A contagem abaixo e so da desativacao.
 
         await ComoAtorAsync(s, sp => sp.GetRequiredService<UserAdminService>().DeactivateAsync(s.Alvo.Id, default, new SensitiveAudit(Operacao, "saiu-da-empresa")));
 
@@ -60,7 +61,7 @@ public sealed class AtomicidadeDaAuditoriaDeConfirmacaoTests(PostgresFixture ban
 
         // Ainda não está na trilha: a entrega é do Worker, depois do efeito. Entregue, o motivo chega à trilha uma única vez (idempotente).
         Assert.Empty(await s.C.AuditoriaAsync(Operacao, s.Alvo.Id.ToString()));
-        Assert.Equal(1, await EntregarAsync(s));
+        Assert.Equal(2, await EntregarAsync(s)); // o evento principal (identity.user.deactivate) e a confirmação (distinta, com o motivo)
         var trilha = Assert.Single(await s.C.AuditoriaAsync(Operacao, s.Alvo.Id.ToString()));
         Assert.Equal("saiu-da-empresa", trilha.Reason);
         Assert.Equal(s.Ator.Principal!.UserId, trilha.ActorUserId);

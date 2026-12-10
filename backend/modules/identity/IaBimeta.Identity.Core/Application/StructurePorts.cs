@@ -32,10 +32,14 @@ public interface IStructureMappingStore
 
     Task<StructureMapping?> FindByCodeAsync(Guid connectionId, MappedStructureKind kind, string externalCode, CancellationToken cancellationToken);
 
-    /// <summary>Grava; código repetido na conexão e tipo, ou estrutura já mapeada na conexão, vira <see cref="StructureMappingConflictException"/>.</summary>
-    Task AddAsync(StructureMapping mapping, CancellationToken cancellationToken);
+    /// <summary>
+    /// Grava; código repetido na conexão e tipo, ou estrutura já mapeada na conexão, vira <see cref="StructureMappingConflictException"/>. E071-08-04: a gravação roda numa transação que toma PRIMEIRO a trava de admissão do tenant (a mesma de toda
+    /// alteração de autoridade) e chama <paramref name="authorize"/> antes de escrever; se negar, nada é gravado. Só código do Identity: nenhuma trava do Tenancy é tomada aqui.
+    /// </summary>
+    Task AddAsync(StructureMapping mapping, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
-    Task SaveChangesAsync(CancellationToken cancellationToken);
+    /// <summary>Grava as alterações rastreadas do mapeamento sob a trava de admissão do tenant, com <paramref name="authorize"/> antes da escrita (E071-08-04).</summary>
+    Task SaveChangesAsync(TenantId tenantId, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 }
 
 /// <summary>O mapeamento é ambíguo na conexão: o código já aponta para outra estrutura do mesmo tipo, ou a estrutura já tem outro código nesta conexão.</summary>

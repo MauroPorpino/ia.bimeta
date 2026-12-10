@@ -258,13 +258,14 @@ public sealed class CorrecoesFinaisDaEtapa06ApiTests(PostgresFixture banco)
 
         // Revogar sessões: confirmação (motivo opcional).
         var rotaSessoes = $"/organizations/{s.C.OrganizacaoId}/users/{alvo.Id}/sessions/revoke";
+        _ = await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId); // BL-60 (07.1 B1): descarrega a outbox do preparo; a contagem abaixo e so das operacoes deste teste
         Assert.Equal(HttpStatusCode.BadRequest, await s.Api.StatusAsync(s.Admin, HttpMethod.Post, rotaSessoes));
         Assert.Equal(HttpStatusCode.OK, await s.Api.StatusAsync(s.Admin, HttpMethod.Post, rotaSessoes, new { confirmed = true }));
 
         // Com confirmação e motivo, a operação acontece e a CONFIRMAÇÃO entra na trilha com o motivo.
         Assert.Equal(HttpStatusCode.NoContent, await s.Api.StatusAsync(s.Admin, HttpMethod.Post, $"/users/{alvo.Id}/deactivate", new { confirmed = true, reason = "saiu-da-empresa" }));
         // H06-UI-09 (atomicidade): o registro nasceu na transação da operação (outbox) e chega à trilha na entrega do Worker.
-        Assert.Equal(2, await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId)); // a revogação de sessões confirmada acima e a desativação
+        Assert.Equal(4, await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId)); // BL-60: sessoes e desativacao, cada uma com o evento principal E a confirmacao (distintos, ambos legitimos)
         var trilha = await s.C.AuditoriaAsync("identity.user.deactivate.confirmed", alvo.Id.ToString());
         Assert.Equal("saiu-da-empresa", Assert.Single(trilha).Reason);
     }
@@ -293,6 +294,7 @@ public sealed class CorrecoesFinaisDaEtapa06ApiTests(PostgresFixture banco)
         Assert.Equal(HttpStatusCode.BadRequest, await s.Api.StatusAsync(s.Admin, HttpMethod.Put, $"/users/{alvo.Id}/permissions", new { organizationId = s.C.OrganizacaoId, permission = "QueueRead", effect = "Deny", confirmed = true, reason = "saiu-da-empresa" }));
         Assert.Equal("Active", (await s.Api.LerAsync<JsonElement>(s.Admin, $"/users/{alvo.Id}")).GetProperty("status").GetString());
 
+        _ = await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId); // BL-60 (07.1 B1): descarrega a outbox do preparo (as recusas acima nao deixam linha)
         // Os códigos da lista de cada operação são aceitos; sessões aceita também a ausência (motivo opcional).
         Assert.Equal(HttpStatusCode.OK, await s.Api.StatusAsync(s.Admin, HttpMethod.Post, rotaSessoes, new { confirmed = true, reason = "aparelho-perdido" }));
         Assert.Equal(HttpStatusCode.OK, await s.Api.StatusAsync(s.Admin, HttpMethod.Post, rotaSessoes, new { confirmed = true }));
@@ -301,7 +303,7 @@ public sealed class CorrecoesFinaisDaEtapa06ApiTests(PostgresFixture banco)
         Assert.Equal(HttpStatusCode.NoContent, await s.Api.StatusAsync(s.Admin, HttpMethod.Post, $"/users/{alvo.Id}/deactivate", new { confirmed = true, reason = "erro-de-cadastro" }));
 
         // O que vai à trilha é o CÓDIGO.
-        Assert.Equal(5, await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId)); // sessões (2), perfil, permissão e desativação: recusadas não deixam registro
+        Assert.Equal(10, await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId)); // BL-60: sessoes (2), perfil, permissao e desativacao, cada uma com o evento principal E a confirmacao; recusadas nao deixam registro
         Assert.Equal("erro-de-cadastro", Assert.Single(await s.C.AuditoriaAsync("identity.user.deactivate.confirmed", alvo.Id.ToString())).Reason);
         Assert.Equal("mudanca-de-funcao", Assert.Single(await s.C.AuditoriaAsync("identity.user.role.change.confirmed", alvo.Id.ToString())).Reason);
         Assert.Equal("reducao-de-acesso", Assert.Single(await s.C.AuditoriaAsync("identity.user.permission.set.confirmed", alvo.Id.ToString())).Reason);
@@ -316,6 +318,7 @@ public sealed class CorrecoesFinaisDaEtapa06ApiTests(PostgresFixture banco)
         var vA = await VincularAsync(s, alvo, org, uA);
         var vB = await VincularAsync(s, alvo, org, uB);
         using var sem = ApiTestSupport.SemConfirmacaoAutomatica();
+        _ = await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId); // BL-60 (07.1 B1): descarrega a outbox do preparo; a contagem abaixo e so das remocoes
 
         // Sem confirmação: recusado, nada muda.
         Assert.Equal(HttpStatusCode.BadRequest, await s.Api.StatusAsync(s.Admin, HttpMethod.Delete, $"/users/{alvo}/structure-links/{vA}"));
@@ -333,8 +336,8 @@ public sealed class CorrecoesFinaisDaEtapa06ApiTests(PostgresFixture banco)
         Assert.Equal(HttpStatusCode.NoContent, await s.Api.StatusAsync(s.Admin, HttpMethod.Delete, $"/users/{alvo}/structure-links/{vB}?confirmed=true&reason=reorganizacao"));
         Assert.Equal(0, await VinculosAsync(s, alvo));
         // O evento direto distingue o último vínculo, SEM texto livre; o motivo vai no registro da confirmação, que nasceu na transação da remoção (outbox) e chega à trilha na entrega.
+        Assert.Equal(4, await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId)); // BL-60: a 1.a remocao (principal e confirmacao, sem motivo) e a da ultima (principal e confirmacao)
         Assert.Null(Assert.Single(await s.C.AuditoriaAsync("identity.structure-link.remove-last", alvo.ToString())).Reason);
-        Assert.Equal(2, await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId)); // a confirmação da 1.ª remoção (sem motivo) e a da última
         Assert.Equal("reorganizacao", Assert.Single(await s.C.AuditoriaAsync("identity.structure-link.remove-last.confirmed", alvo.ToString())).Reason);
         Assert.Null(Assert.Single(await s.C.AuditoriaAsync("identity.structure-link.remove.confirmed", alvo.ToString())).Reason);
     }

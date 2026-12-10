@@ -4,7 +4,7 @@ import type { BusinessUnitResponse, CurrentUser, DepartmentResponse, Organizatio
 import { mensagemDeErroDeEstrutura, situacaoDaEstrutura } from '../../estrutura';
 import { pode } from '../../usuarios';
 import { ConfirmarComMotivo } from '../Dialogo';
-import { MOTIVOS } from '../../motivos';
+import { useMotivos } from '../MotivosOficiais';
 import { useCarga } from './comuns';
 
 interface Props {
@@ -26,6 +26,7 @@ export function VinculosDoUsuario({ api, me, usuario, organizacoes }: Props) {
   const [ocupado, setOcupado] = useState(false);
   const [remocao, setRemocao] = useState<{ vinculo: StructureLink; organizacaoNome: string; amplia: boolean } | null>(null);
   const emAndamento = useRef(false);
+  const motivosOficiais = useMotivos();
 
   if (organizacoesDoUsuario.length === 0) {
     return null;
@@ -76,7 +77,7 @@ export function VinculosDoUsuario({ api, me, usuario, organizacoes }: Props) {
           key={org}
           api={api}
           organizacaoId={org}
-          nome={organizacoes.find((o) => o.id === org)?.name ?? `Organização ${org.slice(0, 8)}`}
+          nome={organizacoes.find((o) => o.id === org)?.name ?? 'Outra organização'}
           podeGerir={pode(me, 'UserManage', org)}
           vinculos={lista.filter((v) => v.organizationId === org)}
           carregado={vinculos.dados !== null}
@@ -104,7 +105,8 @@ export function VinculosDoUsuario({ api, me, usuario, organizacoes }: Props) {
               : undefined
           }
           motivoObrigatorio={remocao.amplia}
-          motivos={remocao.amplia ? MOTIVOS.vinculo : undefined}
+          motivos={remocao.amplia ? (motivosOficiais.de('linkRemoval') ?? undefined) : undefined}
+          catalogoIndisponivel={remocao.amplia ? motivosOficiais.indisponivel : null}
           rotuloDeConfirmar="Remover vínculo"
           onConfirmar={(motivo) => {
             const alvo = remocao.vinculo;

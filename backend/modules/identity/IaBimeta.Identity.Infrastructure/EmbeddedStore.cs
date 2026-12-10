@@ -106,13 +106,30 @@ internal sealed class EmbeddedStore : IEmbeddedStore
     // E1-R, quinta rodada: toda gravação com efeito leva a entrada de auditoria do sucesso (outbox) na MESMA transação do efeito. Se a gravação falha, a entrada some junto; se confirma, o Worker a entrega à trilha
     // depois. Nenhuma chamada à trilha acontece depois do commit (uma falha dela nunca mais vira 503 com o efeito já confirmado).
 
-    public async Task AddConnectionAsync(IntegrationConnection connection, PendingAudit audit, CancellationToken cancellationToken)
+    // E071-08-01: TODA escrita ADMINISTRATIVA (decidida por um usuário com EmbedManage) abre a transação, toma PRIMEIRO a trava de admissão do tenant (a mesma que serializa toda alteração de autoridade: concessões, ajustes, vínculos,
+    // situação do usuário) e só então chama o delegado de autorização, que relê a autoridade persistida do responsável. Só depois vêm a linha do recurso e a gravação. Uma retirada de EmbedManage confirmada antes desta admissão
+    // efetiva impede a escrita (nada é gravado); a que vier depois ESPERA a transação (a operação admitida conclui). Ordem de travas: (1) admissão do tenant, (2) o recurso (conexão, chave, vínculo, tabelas do efeito). Nenhum caminho
+    // do Embedded toma a conexão ou a chave e DEPOIS a trava de admissão na mesma transação, então não há inversão (verificado por OrdemDasTravasDoEmbeddedTests).
+    private async Task AdmitirEAutorizarAsync(TenantId tenantId, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
-        using var escopo = _db.UseAuthenticationTenant(connection.TenantId);
-        _db.IntegrationConnections.Add(connection);
-        _db.AuditOutbox.Add(audit);
-        await _db.SaveChangesAsync(cancellationToken);
+        ArgumentNullException.ThrowIfNull(authorize);
+        var chaveDaTrava = UserAdmissionLock.KeyFor(tenantId);
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({chaveDaTrava}, 0))", cancellationToken);
+        await authorize(cancellationToken);
     }
+
+    public Task AddConnectionAsync(IntegrationConnection connection, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
+        GuardAsync(async () =>
+        {
+            using var escopo = _db.UseAuthenticationTenant(connection.TenantId);
+            await using var transacao = await BeginAsync(cancellationToken);
+            await AdmitirEAutorizarAsync(connection.TenantId, authorize, cancellationToken);
+            _db.IntegrationConnections.Add(connection);
+            _db.AuditOutbox.Add(audit);
+            await _db.SaveChangesAsync(cancellationToken);
+            await transacao.CommitAsync(cancellationToken);
+            return true;
+        });
 
     public Task<IntegrationConnection?> FindConnectionAsync(TenantId tenantId, Guid connectionId, bool forUpdate, CancellationToken cancellationToken)
     {
@@ -126,21 +143,29 @@ internal sealed class EmbeddedStore : IEmbeddedStore
             .OrderBy(c => c.CreatedAt)
             .ToListAsync(cancellationToken);
 
-    public async Task SaveChangesAsync(TenantId tenantId, PendingAudit audit, CancellationToken cancellationToken)
-    {
-        using var escopo = _db.UseAuthenticationTenant(tenantId);
-        _db.AuditOutbox.Add(audit);
-        await _db.SaveChangesAsync(cancellationToken);
-    }
+    public Task SaveChangesAsync(TenantId tenantId, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
+        GuardAsync(async () =>
+        {
+            using var escopo = _db.UseAuthenticationTenant(tenantId);
+            await using var transacao = await BeginAsync(cancellationToken);
+            await AdmitirEAutorizarAsync(tenantId, authorize, cancellationToken);
+            _db.AuditOutbox.Add(audit);
+            await _db.SaveChangesAsync(cancellationToken);
+            await transacao.CommitAsync(cancellationToken);
+            return true;
+        });
 
-    public Task SaveConnectionStatusAsync(TenantId tenantId, Guid connectionId, PendingAudit audit, DateTimeOffset? revokeSessionsAt, CancellationToken cancellationToken) =>
+    public Task SaveConnectionStatusAsync(TenantId tenantId, Guid connectionId, PendingAudit audit, DateTimeOffset? revokeSessionsAt, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
         GuardAsync(async () =>
         {
             // E1-R, sexta rodada: o estado novo da conexão, a marca de revogação (monotônica no banco: vale o maior instante) e a auditoria confirmam JUNTOS. Antes, o estado confirmava primeiro e a marca ia numa transação
-            // seguinte: uma falha entre as duas deixava a conexão desativada SEM marca, e uma reativação devolvia a validade às sessões anteriores. Ordem de travas: a conexão primeiro (o UPDATE da marca a trava), e só
+            // seguinte: uma falha entre as duas deixava a conexão desativada SEM marca, e uma reativação devolvia a validade às sessões anteriores. Ordem de travas: a admissão do tenant (E071-08-01), depois a conexão (o UPDATE da marca a trava), e só
             // depois a auditoria, que só tem FK para o tenant; nenhuma outra linha é travada aqui, então não há ciclo com a criação de chave, a emissão de ticket nem a troca (todas começam pela conexão).
             using var escopo = _db.UseAuthenticationTenant(tenantId);
             await using var transacao = await BeginAsync(cancellationToken);
+
+            // E071-08-01: a admissão do tenant ANTES da linha da conexão (a autoridade é relida sob ela; reativar a conexão devolve acesso às chaves e vínculos existentes).
+            await AdmitirEAutorizarAsync(tenantId, authorize, cancellationToken);
             if (revokeSessionsAt is { } agora)
             {
                 await _db.IntegrationConnections.IgnoreQueryFilters()
@@ -173,13 +198,22 @@ internal sealed class EmbeddedStore : IEmbeddedStore
             .OrderBy(k => k.CreatedAt)
             .ToListAsync(cancellationToken);
 
-    public Task<bool> TryAddKeyAsync(IntegrationKey key, DateTimeOffset? expireOthersAt, PendingAudit audit, DateTimeOffset now, CancellationToken cancellationToken) =>
-        GuardAsync(() => TryAddKeyCoreAsync(key, expireOthersAt, audit, now, cancellationToken));
+    public Task<bool> TryAddKeyAsync(IntegrationKey key, DateTimeOffset? expireOthersAt, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
+        GuardAsync(() => TryAddKeyCoreAsync(key, expireOthersAt, audit, now, authorize, cancellationToken));
 
-    private async Task<bool> TryAddKeyCoreAsync(IntegrationKey key, DateTimeOffset? expireOthersAt, PendingAudit audit, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<bool> TryAddKeyCoreAsync(IntegrationKey key, DateTimeOffset? expireOthersAt, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(authorize);
         using var escopo = _db.UseAuthenticationTenant(key.TenantId);
         await using var transacao = await BeginAsync(cancellationToken);
+
+        // E071-06-02. Ordem de travas desta transação: (1) a trava de admissão do tenant, (2) a linha da conexão, (3) as linhas das chaves (a atualização das antigas na rotação e, por FK, a chave nova).
+        // A admissão do tenant é a trava que TODA alteração de autoridade (concessões, ajustes, vínculos, situação do usuário) toma antes de gravar; sob ela a autoridade persistida de quem emite a chave é RELIDA (authorize), então uma
+        // retirada de EmbedManage confirmada antes desta admissão efetiva impede a emissão, e a que vier depois espera esta transação (a chave admitida é válida: o mecanismo não revoga chaves já emitidas). Nenhum outro caminho do
+        // Embedded toma a conexão ou a chave e DEPOIS a trava de admissão na mesma transação (ver a ordem canônica no início da classe), então esta ordem não inverte nenhuma outra. O teto de espera (lock_timeout) vale também aqui.
+        var chaveDaTrava = UserAdmissionLock.KeyFor(key.TenantId);
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({chaveDaTrava}, 0))", cancellationToken);
+        await authorize(cancellationToken);
 
         // Trava a conexão: duas criações simultâneas de chave se enfileiram, e o limite de chaves ativas vale.
         await _db.Database.ExecuteSqlInterpolatedAsync(
@@ -211,13 +245,14 @@ internal sealed class EmbeddedStore : IEmbeddedStore
         return true;
     }
 
-    public async Task<bool> RevokeKeyAsync(TenantId tenantId, Guid connectionId, Guid keyId, PendingAudit audit, DateTimeOffset now, CancellationToken cancellationToken)
+    public async Task<bool> RevokeKeyAsync(TenantId tenantId, Guid connectionId, Guid keyId, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
         // A revogação em si é UMA linha: a da chave. É ela que vale. O UPDATE trava a linha, então a gravação de um ticket (que a trava em FOR SHARE) se enfileira com ela: depois do commit, nenhum ticket nasce desta chave.
         var revogada = await GuardAsync(async () =>
         {
             using var escopo = _db.UseAuthenticationTenant(tenantId);
             await using var transacao = await BeginAsync(cancellationToken);
+            await AdmitirEAutorizarAsync(tenantId, authorize, cancellationToken); // E071-08-01: a admissão do tenant antes da linha da chave
             var alteradas = await _db.IntegrationKeys.IgnoreQueryFilters()
                 .Where(k => k.TenantId == tenantId && k.ConnectionId == connectionId && k.Id == keyId && k.Status == IntegrationKeyStatus.Active)
                 .ExecuteUpdateAsync(set => set.SetProperty(k => k.Status, IntegrationKeyStatus.Revoked).SetProperty(k => k.RevokedAt, now), cancellationToken);
@@ -276,34 +311,46 @@ internal sealed class EmbeddedStore : IEmbeddedStore
         _db.ExternalIdentities.IgnoreQueryFilters().AsNoTracking()
             .FirstOrDefaultAsync(i => i.TenantId == tenantId && i.ConnectionId == connectionId && i.Id == identityId, cancellationToken);
 
-    public async Task<bool> TryAddIdentityAsync(ExternalIdentity identity, PendingAudit audit, CancellationToken cancellationToken)
-    {
-        using var escopo = _db.UseAuthenticationTenant(identity.TenantId);
-        _db.ExternalIdentities.Add(identity);
-        _db.AuditOutbox.Add(audit);
-        try
+    public Task<bool> TryAddIdentityAsync(ExternalIdentity identity, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
+        GuardAsync(async () =>
         {
-            await _db.SaveChangesAsync(cancellationToken);
-            return true;
-        }
-        catch (DbUpdateException ex) when (IsIdentityConflict(ex))
-        {
-            _db.Entry(identity).State = EntityState.Detached;
-            _db.Entry(audit).State = EntityState.Detached;
-            return false;
-        }
-    }
+            using var escopo = _db.UseAuthenticationTenant(identity.TenantId);
+            await using var transacao = await BeginAsync(cancellationToken);
 
-    public async Task<bool> SetIdentityStatusAsync(TenantId tenantId, Guid connectionId, Guid identityId, ExternalIdentityStatus status, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task>? admit, CancellationToken cancellationToken)
+            // E071-08-01: um vínculo novo ABRE acesso (o usuário externo passa a entrar como o usuário interno): a autoridade de quem o cria é decidida sob a trava de admissão do tenant, antes da escrita.
+            await AdmitirEAutorizarAsync(identity.TenantId, authorize, cancellationToken);
+            _db.ExternalIdentities.Add(identity);
+            _db.AuditOutbox.Add(audit);
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+                await transacao.CommitAsync(cancellationToken);
+                return true;
+            }
+            catch (DbUpdateException ex) when (IsIdentityConflict(ex))
+            {
+                // O conflito aborta a transação (rollback ao sair); nada do que foi adicionado pode continuar rastreado.
+                _db.Entry(identity).State = EntityState.Detached;
+                _db.Entry(audit).State = EntityState.Detached;
+                await transacao.RollbackAsync(cancellationToken);
+                return false;
+            }
+        });
+
+    public Task<bool> SetIdentityStatusAsync(TenantId tenantId, Guid connectionId, Guid identityId, ExternalIdentityStatus status, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task>? admit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
+        GuardAsync(() => SetIdentityStatusCoreAsync(tenantId, connectionId, identityId, status, audit, now, admit, authorize, cancellationToken));
+
+    private async Task<bool> SetIdentityStatusCoreAsync(TenantId tenantId, Guid connectionId, Guid identityId, ExternalIdentityStatus status, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task>? admit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
         using var escopo = _db.UseAuthenticationTenant(tenantId);
         await using var transacao = await BeginAsync(cancellationToken);
+
+        // E071-08-01: a admissão do tenant é SEMPRE a primeira trava (ativar ou desativar) e, sob ela, a autoridade de quem altera o vínculo é relida antes de qualquer outra linha ser tocada.
+        await AdmitirEAutorizarAsync(tenantId, authorize, cancellationToken);
         if (admit is not null)
         {
             // A ativação do vínculo é decidida SOB a trava de admissão, com o estado ATUAL (relido aqui): se a transição aumenta o uso (usuário federado ativo, este vínculo desativado e nenhum outro vínculo ativo dele), exige vaga.
             // Nada é decidido com o que foi lido antes da transação: usuário, vínculo, política e ocupação são relidos dentro dela, na mesma conexão.
-            var chaveDaTrava = UserAdmissionLock.KeyFor(tenantId);
-            await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({chaveDaTrava}, 0))", cancellationToken);
             // Trava a linha do vínculo ANTES de ler o estado (depois da trava de admissão): a decisão vale para o estado que a atualização vai encontrar (nenhuma mudança do vínculo passa entre a leitura e a gravação).
             await _db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT 1 FROM identity.external_identities WHERE tenant_id = {tenantId.Value} AND id = {identityId} FOR UPDATE",
@@ -522,6 +569,12 @@ internal sealed class EmbeddedStore : IEmbeddedStore
         _db.Sessions.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(s => s.TenantId == tenantId && s.Id == sessionId, cancellationToken);
 
     public Task<int> RevokeEmbeddedSessionsAsync(TenantId tenantId, Guid connectionId, string? externalUserId, PendingAudit? audit, DateTimeOffset now, CancellationToken cancellationToken) =>
+        RevokeEmbeddedSessionsCoreAsync(tenantId, connectionId, externalUserId, audit, now, null, cancellationToken);
+
+    public Task<int> RevokeEmbeddedSessionsAsAdminAsync(TenantId tenantId, Guid connectionId, string? externalUserId, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
+        RevokeEmbeddedSessionsCoreAsync(tenantId, connectionId, externalUserId, audit, now, authorize ?? throw new ArgumentNullException(nameof(authorize)), cancellationToken);
+
+    private Task<int> RevokeEmbeddedSessionsCoreAsync(TenantId tenantId, Guid connectionId, string? externalUserId, PendingAudit? audit, DateTimeOffset now, Func<CancellationToken, Task>? authorize, CancellationToken cancellationToken) =>
         GuardAsync(async () =>
         {
             // A marca de revogação vem PRIMEIRO e sozinha (UMA linha, transação própria) e é MONOTÔNICA no banco (nunca retrocede, mesmo que requisições concorrentes terminem fora da ordem em que começaram: vale o maior instante): sessão ou ticket criado até ela não vale mais, mesmo que uma troca em andamento grave a sessão depois (conferência no uso).
@@ -529,6 +582,12 @@ internal sealed class EmbeddedStore : IEmbeddedStore
             using var escopo = _db.UseAuthenticationTenant(tenantId);
             await using (var transacao = await BeginAsync(cancellationToken))
             {
+                // E071-08-01: a revogação ADMINISTRATIVA (authorize informado) decide a autoridade sob a trava de admissão do tenant, antes da linha da conexão ou do vínculo; a assinada pelo ERP e a limpeza posterior não têm autoridade de usuário.
+                if (authorize is not null)
+                {
+                    await AdmitirEAutorizarAsync(tenantId, authorize, cancellationToken);
+                }
+
                 if (externalUserId is null)
                 {
                     await _db.IntegrationConnections.IgnoreQueryFilters()

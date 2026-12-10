@@ -155,7 +155,8 @@ public sealed class UsuariosApiTests(PostgresFixture banco)
         var s = await MontarAsync("apisup");
         await using var _ = s.Api;
         var supervisor = await banco.CriarUsuarioAsync(s.C.Tenant, s.C.OrganizacaoId, Role.Manager);
-        foreach (var permissao in new[] { "UserRead", "UserManage" })
+        // D07.1-1: o Supervisor já não opera atendimento por padrão, e quem administra só alcança quem tem o que ele tem: para cadastrar e gerir ATENDENTES a delegação precisa incluir ConversationManage (concessão expressa).
+        foreach (var permissao in new[] { "UserRead", "UserManage", "ConversationManage" })
         {
             Assert.Equal(HttpStatusCode.NoContent, await s.Api.StatusAsync(s.Admin, HttpMethod.Put, $"/users/{supervisor.Id}/permissions", new { organizationId = s.C.OrganizacaoId, permission = permissao, effect = "Grant" }));
         }

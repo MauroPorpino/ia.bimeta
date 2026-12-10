@@ -27,6 +27,9 @@ public sealed class PasswordService
     private static readonly TimeSpan MinResetLifetime = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan MaxResetLifetime = TimeSpan.FromHours(24);
 
+    /// <summary>E071-08-03: quantas vezes a senha atual é (re)validada quando a credencial muda entre a validação e a efetivação (a primeira validação conta). Limite pequeno: a contenção real é rara e nunca vira laço.</summary>
+    private const int MaxRevalidations = 3;
+
     private readonly ITenantDirectory _tenants;
     private readonly IAuthenticationStore _store;
     private readonly IGrantRepository _grants;
@@ -100,35 +103,69 @@ public sealed class PasswordService
         // A política da nova senha vale antes de gastar CPU com o hash da atual.
         PasswordPolicy.Validate(newPassword);
 
-        var verificacao = PasswordPolicy.IsWithinLimits(currentPassword)
-            ? _hasher.Verify(currentPassword!, usuario.PasswordHash)
-            : PasswordVerification.Failed;
-        if (verificacao == PasswordVerification.Failed)
+        // E071-08-03: a validação da senha atual (PBKDF2, FORA de qualquer trava) fica VINCULADA à efetivação: a troca leva o hash contra o qual a senha foi validada, a situação cadastral lida e a exigência de a sessão que autorizou
+        // a operação continuar viva, e o armazenamento confere os três SOB a trava de linha do usuário. Se a credencial foi substituída entre a validação e a trava (redefinição, outra troca, regravação técnica), a troca não grava nada e
+        // a senha é REVALIDADA contra o hash vigente (um número pequeno de vezes): se ainda confere, a troca prossegue (a serialização é equivalente a esta operação ter vindo depois); se já não confere, o resultado é o mesmo da
+        // operação ter chegado depois da substituição (senha atual errada). Nenhuma validação obsoleta sobrescreve uma credencial mais nova.
+        string? novoHash = null;
+        for (var tentativa = 0; ; tentativa++)
         {
-            var bloqueou = await _store.RecordLoginFailureAsync(tenantId, chave, agora, Policy, cancellationToken);
-            await _audit.WriteAsync(new AuditEntry("identity.password.change", "user", usuario.Id.ToString(), AuditOutcome.Denied), cancellationToken);
-            if (bloqueou)
+            var verificacao = PasswordPolicy.IsWithinLimits(currentPassword)
+                ? _hasher.Verify(currentPassword!, usuario.PasswordHash)
+                : PasswordVerification.Failed;
+            if (verificacao == PasswordVerification.Failed)
             {
-                await _audit.WriteAsync(new AuditEntry("identity.login.lockout", "user", usuario.Id.ToString(), AuditOutcome.Denied), cancellationToken);
+                var bloqueou = await _store.RecordLoginFailureAsync(tenantId, chave, agora, Policy, cancellationToken);
+                await _audit.WriteAsync(new AuditEntry("identity.password.change", "user", usuario.Id.ToString(), AuditOutcome.Denied), cancellationToken);
+                if (bloqueou)
+                {
+                    await _audit.WriteAsync(new AuditEntry("identity.login.lockout", "user", usuario.Id.ToString(), AuditOutcome.Denied), cancellationToken);
+                }
+
+                throw new IdentityValidationException("A senha atual não confere.");
             }
 
-            throw new IdentityValidationException("A senha atual não confere.");
-        }
+            if (string.Equals(currentPassword, newPassword, StringComparison.Ordinal))
+            {
+                throw new IdentityValidationException("A nova senha deve ser diferente da atual.");
+            }
 
-        if (string.Equals(currentPassword, newPassword, StringComparison.Ordinal))
-        {
-            throw new IdentityValidationException("A nova senha deve ser diferente da atual.");
-        }
+            // E071-06-04: o hash novo, a revogação das outras sessões e dos tokens, o zeramento do bloqueio e os eventos de sucesso confirmam numa ÚNICA transação local (sem a trava de admissão do tenant: nada aqui muda vagas nem
+            // autoridade). Antes, a interrupção entre a gravação do hash e o evento direto deixava a credencial alterada sem obrigação durável de auditoria (e, entre o hash e a revogação, as sessões antigas vivas com a senha nova). O
+            // evento sai da outbox pelo Worker (idempotente pelo Id), nunca contém senha nem hash, e uma alteração desfeita não deixa evento. As negações acima continuam diretas.
+            var instante = _clock.GetUtcNow();
+            novoHash ??= _hasher.Hash(newPassword!); // calculado uma vez, também fora da seção crítica
+            var hashCalculado = novoHash;
+            var resultado = await _store.ReplaceCredentialAsync(
+                new CredentialChange(
+                    tenantId, usuario.Id, () => hashCalculado, null, principal.SessionId, new[] { chave }, agora,
+                    PendingAudit.Create(tenantId, new AuditEntry("identity.password.change", "user", usuario.Id.ToString(), AuditOutcome.Success), principal.UserId, contexto.Origin, instante),
+                    PendingAudit.Create(tenantId, new AuditEntry("identity.session.revoke-others", "user", usuario.Id.ToString(), AuditOutcome.Success), principal.UserId, contexto.Origin, instante),
+                    ExpectedPasswordHash: usuario.PasswordHash,
+                    ExpectedStatus: UserStatus.Active,
+                    RequireKeptSessionActive: true),
+                cancellationToken);
+            if (resultado.Applied)
+            {
+                return;
+            }
 
-        await _store.UpdatePasswordHashAsync(tenantId, usuario.Id, _hasher.Hash(newPassword!), cancellationToken);
-        var revogadas = await _store.RevokeSessionsAsync(tenantId, usuario.Id, principal.SessionId, agora, cancellationToken);
-        await _store.RevokePasswordResetTokensAsync(tenantId, usuario.Id, agora, cancellationToken);
-        await _store.ClearLoginThrottleAsync(tenantId, chave, cancellationToken);
+            if (resultado.Failure == CredentialChangeFailure.StateChanged)
+            {
+                // O usuário foi desativado, ou a sessão que autorizou a troca foi revogada, depois da validação: a operação já não tem autoridade (nada foi gravado).
+                await _audit.WriteAsync(new AuditEntry("identity.password.change", "user", usuario.Id.ToString(), AuditOutcome.Denied), cancellationToken);
+                throw new AuthenticationRequiredException();
+            }
 
-        await _audit.WriteAsync(new AuditEntry("identity.password.change", "user", usuario.Id.ToString(), AuditOutcome.Success), cancellationToken);
-        if (revogadas > 0)
-        {
-            await _audit.WriteAsync(new AuditEntry("identity.session.revoke-others", "user", usuario.Id.ToString(), AuditOutcome.Success), cancellationToken);
+            if (resultado.Failure != CredentialChangeFailure.CredentialChanged || tentativa + 1 >= MaxRevalidations)
+            {
+                // Contenção esgotada (a senha ainda conferia a cada validação): nada foi gravado, sem contar falha de senha, com a negação na trilha.
+                await _audit.WriteAsync(new AuditEntry("identity.password.change", "user", usuario.Id.ToString(), AuditOutcome.Denied), cancellationToken);
+                throw new IdentityValidationException("A credencial foi alterada por outra operação. Tente novamente.");
+            }
+
+            usuario = await _store.FindUserByIdAsync(tenantId, principal.UserId, cancellationToken)
+                ?? throw new IdentityResourceNotFoundException("Usuário");
         }
     }
 
@@ -142,11 +179,12 @@ public sealed class PasswordService
     /// <exception cref="AccessDeniedException">Falta a permissão de gerir usuários, ou o alvo tem acesso ao tenant inteiro e quem pede não.</exception>
     public async Task<PasswordResetIssued> IssueResetAsync(Guid organizationId, Guid userId, CancellationToken cancellationToken = default)
     {
+        const string operacao = "identity.password.reset.issue";
         var contexto = _context.GetRequired();
         await RequireVisibleOrganizationAsync(contexto, organizationId, cancellationToken);
         await AuditedAccess.RequireAsync(
             _audit, contexto, Permission.UserManage, organizationId,
-            "identity.password.reset.issue", "user", userId.ToString(), cancellationToken);
+            operacao, "user", userId.ToString(), cancellationToken);
 
         var acessos = await _grants.ListAccessAsync(organizationId, cancellationToken);
         var alvo = acessos.Where(a => a.User.Id == userId).ToList();
@@ -155,14 +193,29 @@ public sealed class PasswordService
             throw new IdentityResourceNotFoundException("Usuário");
         }
 
-        // Quem administra não toma a conta de quem tem mais permissões que ele (escalada de privilégio), nem a própria por esta via: as permissões efetivas do alvo precisam estar cobertas pelas do responsável.
-        var detalhe = await _admin.RequireAdministrableAsync(contexto, userId, Permission.UserManage, "identity.password.reset.issue", cancellationToken);
-        if (detalhe.User.Status != UserStatus.Active)
+        // 07.1 B1: a autoridade de quem emite e a do alvo são relidas DENTRO da trava de admissão, e o token e o evento de auditoria entram na MESMA transação. Antes a verificação rodava sem a trava: uma operação concorrente que tirasse a
+        // autoridade do responsável (ou promovesse o alvo acima dele) entre a verificação e a emissão ainda resultava num token válido.
+        return await _admin.RunExclusiveAsync(async ct =>
         {
-            throw new IdentityValidationException("A redefinição só se aplica a um usuário ativo. Para um usuário pendente, emita o primeiro acesso.");
-        }
+            var atual = await _admin.RefreshAuthorityAsync(contexto, ct);
+            await AuditedAccess.RequireAsync(_audit, atual, Permission.UserManage, organizationId, operacao, "user", userId.ToString(), ct);
 
-        return await IssueAsync(contexto.TenantId, userId, contexto.Principal?.UserId, cancellationToken);
+            // Quem administra não toma a conta de quem tem mais permissões que ele (escalada de privilégio), nem a própria por esta via: as permissões efetivas do alvo precisam estar cobertas pelas do responsável.
+            var detalhe = await _admin.RequireAdministrableAsync(atual, userId, Permission.UserManage, operacao, ct); // 07.1 B2 (R5): operação global (E071-10-01: o alcance estrutural é parte da própria autorização global) (BL-58: também os vínculos do alvo)
+            if (!detalhe.Grants.Any(g => g.OrganizationId == organizationId || g.OrganizationId is null))
+            {
+                throw new IdentityResourceNotFoundException("Usuário");
+            }
+
+            if (detalhe.User.Status != UserStatus.Active)
+            {
+                throw new IdentityValidationException("A redefinição só se aplica a um usuário ativo. Para um usuário pendente, emita o primeiro acesso.");
+            }
+
+            var emitido = await IssueAsync(atual.TenantId, userId, atual.Principal?.UserId, ct);
+            await _admin.StoreSuccessAsync(atual, operacao, userId, ct); // BL-60: a auditoria registra QUEM emitiu e PARA QUEM, nunca o token
+            return emitido;
+        }, cancellationToken);
     }
 
     /// <summary>
@@ -179,26 +232,31 @@ public sealed class PasswordService
         }
 
         var normalizado = User.NormalizeEmail(email) ?? throw new IdentityValidationException("Informe um e-mail válido.");
-        var usuario = await _store.FindUserByEmailAsync(contexto.TenantId, normalizado, cancellationToken)
-            ?? throw new IdentityResourceNotFoundException("Usuário");
-        // O operador só redefine o acesso de usuário ATIVO. Admissão pendente (inclusive vencida ou cancelada) segue exclusivamente o fluxo de primeiro acesso (habilitação, reserva e limite): o comando nunca recria uma reserva.
-        if (usuario.Status != UserStatus.Active)
-        {
-            throw new IdentityValidationException("A redefinição do operador só vale para usuário ativo. Para uma admissão pendente, o administrador da empresa emite o primeiro acesso (sujeito ao cadastro habilitado e ao limite).");
-        }
 
-        return await IssueAsync(contexto.TenantId, usuario.Id, null, cancellationToken);
+        // 07.1 B1 (BL-60): o usuário é relido e o token e o evento entram na MESMA transação (sob a trava). Contexto de sistema não tem autoridade a reler.
+        return await _admin.RunExclusiveAsync(async ct =>
+        {
+            var usuario = await _store.FindUserByEmailAsync(contexto.TenantId, normalizado, ct)
+                ?? throw new IdentityResourceNotFoundException("Usuário");
+            // O operador só redefine o acesso de usuário ATIVO. Admissão pendente (inclusive vencida ou cancelada) segue exclusivamente o fluxo de primeiro acesso (habilitação, reserva e limite): o comando nunca recria uma reserva.
+            if (usuario.Status != UserStatus.Active)
+            {
+                throw new IdentityValidationException("A redefinição do operador só vale para usuário ativo. Para uma admissão pendente, o administrador da empresa emite o primeiro acesso (sujeito ao cadastro habilitado e ao limite).");
+            }
+
+            var emitido = await IssueAsync(contexto.TenantId, usuario.Id, null, ct);
+            await _admin.StoreSuccessAsync(contexto, "identity.password.reset.issue", usuario.Id, ct);
+            return emitido;
+        }, cancellationToken);
     }
 
+    /// <summary>Gera e grava o token (sem auditoria: quem chama grava o evento de sucesso na MESMA transação, pela outbox).</summary>
     private async Task<PasswordResetIssued> IssueAsync(TenantId tenantId, Guid userId, Guid? issuedBy, CancellationToken cancellationToken)
     {
         var agora = _clock.GetUtcNow();
         var (token, hash) = ResetTokens.Generate();
         var registro = PasswordResetToken.Create(tenantId, userId, hash, agora, ResetLifetime, issuedBy);
         await _store.AddPasswordResetTokenAsync(registro, agora, cancellationToken);
-
-        // A auditoria registra QUEM emitiu e PARA QUEM, nunca o token.
-        await _audit.WriteAsync(new AuditEntry("identity.password.reset.issue", "user", userId.ToString(), AuditOutcome.Success), cancellationToken);
         return new PasswordResetIssued(token, registro.ExpiresAt);
     }
 
@@ -247,34 +305,49 @@ public sealed class PasswordService
             // (a única exceção é o primeiro administrador, de escopo de tenant, provisionado pela plataforma).
             var tenantId0 = tenant!.TenantId;
             var pendente = usuario;
-            consumiu = await _adminStore.RunExclusiveAsync(tenantId0, async ct =>
+            try
             {
-                // O instante de validação é o de DENTRO da seção exclusiva: a reserva pode ter vencido enquanto a requisição esperava a trava (e outra admissão ter ocupado a vaga liberada). O consumo condicional
-                // do token (não usado, não revogado, ainda não expirado nesse instante) é a confirmação atômica de que ele ainda é uma reserva válida.
-                var agoraNaTrava = _clock.GetUtcNow();
-                var concessoes = await _store.ListGrantsAsync(tenantId0, pendente.Id, ct);
-                var primeiroAdministrador = concessoes.Any(c => c.OrganizationId is null);
-                if (!primeiroAdministrador && !await _guard.IsRegistrationEnabledAsync(tenantId0, ct))
+                consumiu = await _adminStore.RunExclusiveAsync(tenantId0, async ct =>
                 {
-                    return false;
-                }
+                    // O instante de validação é o de DENTRO da seção exclusiva: a reserva pode ter vencido enquanto a requisição esperava a trava (e outra admissão ter ocupado a vaga liberada). O consumo condicional
+                    // do token (não usado, não revogado, ainda não expirado nesse instante) é a confirmação atômica de que ele ainda é uma reserva válida.
+                    var agoraNaTrava = _clock.GetUtcNow();
+                    var concessoes = await _store.ListGrantsAsync(tenantId0, pendente.Id, ct);
+                    var primeiroAdministrador = concessoes.Any(c => c.OrganizationId is null);
+                    if (!primeiroAdministrador && !await _guard.IsRegistrationEnabledAsync(tenantId0, ct))
+                    {
+                        return false;
+                    }
 
-                if (!await _store.TryConsumePasswordResetTokenAsync(tenantId0, pendente.Id, hash, agoraNaTrava, ct))
-                {
-                    return false;
-                }
+                    // E071-06-04: o consumo do token, o hash, a revogação (sessões e tokens restantes), o zeramento do bloqueio e o evento de sucesso confirmam na transação da própria trava, junto com a ativação.
+                    if (!(await _store.ReplaceCredentialAsync(RedeemChange(tenantId0, pendente, hash, NovoHash, chave!, agoraNaTrava), ct)).Applied)
+                    {
+                        return false;
+                    }
 
-                await _store.UpdatePasswordHashAsync(tenantId0, pendente.Id, NovoHash(), ct);
-                return await _store.ActivatePendingUserAsync(tenantId0, pendente.Id, agoraNaTrava, ct);
-            }, cancellationToken);
+                    if (!await _store.ActivatePendingUserAsync(tenantId0, pendente.Id, agoraNaTrava, ct))
+                    {
+                        // O usuário deixou de estar pendente entre a leitura e a trava: desfaz a transação INTEIRA (token, senha e evento), em vez de confirmar um resgate sem ativação.
+                        throw new RedeemActivationLostException();
+                    }
+
+                    return true;
+                }, cancellationToken);
+            }
+            catch (RedeemActivationLostException)
+            {
+                consumiu = false;
+            }
         }
         else
         {
-            // Só o usuário ATIVO redefine a senha por token; inativo e cancelado são recusados sem consumir o token.
+            // Só o usuário ATIVO redefine a senha por token; inativo e cancelado são recusados sem consumir o token. E071-06-04: o consumo do token, o hash novo, a revogação de TODAS as sessões e dos tokens restantes, o zeramento
+            // dos bloqueios e o evento de sucesso confirmam numa ÚNICA transação local (sem a trava de admissão). `UsedAt` continua sendo a evidência durável do resgate, mas NÃO é garantia de entrega do evento: a garantia é a linha
+            // da outbox gravada na mesma transação.
             consumiu = tenantAtivo
                 && formatoValido
                 && usuario is { Status: UserStatus.Active }
-                && await _store.TryConsumePasswordResetTokenAsync(tenant!.TenantId, usuario.Id, hash, agora, cancellationToken);
+                && (await _store.ReplaceCredentialAsync(RedeemChange(tenant!.TenantId, usuario, hash, NovoHash, chave!, agora), cancellationToken)).Applied;
         }
 
         if (!consumiu)
@@ -300,18 +373,22 @@ public sealed class PasswordService
             throw new InvalidPasswordResetException();
         }
 
-        var tenantId = tenant!.TenantId;
-        await _store.UpdatePasswordHashAsync(tenantId, usuario!.Id, NovoHash(), cancellationToken);
-        await _store.RevokeSessionsAsync(tenantId, usuario.Id, null, agora, cancellationToken);
-        await _store.RevokePasswordResetTokensAsync(tenantId, usuario.Id, agora, cancellationToken);
-        await _store.ClearLoginThrottleAsync(tenantId, chave!, cancellationToken);
-        await _store.ClearLoginThrottleAsync(tenantId, usuario.Email, cancellationToken);
+        // O hash, a revogação, o zeramento dos bloqueios e o evento de sucesso já confirmaram junto com o consumo do token (ver acima).
+    }
 
-        await _audit.WriteForAuthenticationAsync(
-            tenantId,
-            usuario.Id,
-            new AuditEntry("identity.password.reset.redeem", "user", usuario.Id.ToString(), AuditOutcome.Success),
-            cancellationToken);
+    /// <summary>
+    /// A troca de credencial do resgate: ator o próprio usuário, origem <c>authentication</c> (anterior ao contexto), todas as sessões revogadas, nunca senha, hash ou token no evento. E071-08-03: a prova é o token (consumo
+    /// condicional, sem hash de senha validado); a situação cadastral lida (ativo, ou pendente no primeiro acesso) é conferida sob a trava de linha do usuário: um usuário desativado depois da leitura não tem a senha trocada.
+    /// </summary>
+    private static CredentialChange RedeemChange(TenantId tenantId, User usuario, byte[]? tokenHash, Func<string> novoHash, string chaveDeRedefinicao, DateTimeOffset instante) =>
+        new(
+            tenantId, usuario.Id, novoHash, tokenHash, null, new[] { chaveDeRedefinicao, usuario.Email }, instante,
+            PendingAudit.Create(tenantId, new AuditEntry("identity.password.reset.redeem", "user", usuario.Id.ToString(), AuditOutcome.Success), usuario.Id, PendingAudit.AuthenticationOrigin, instante),
+            null,
+            ExpectedStatus: usuario.Status);
+
+    private sealed class RedeemActivationLostException : Exception
+    {
     }
 
     // Sessões
@@ -324,29 +401,35 @@ public sealed class PasswordService
     /// <exception cref="AccessDeniedException">Falta a permissão de gerir usuários, ou o alvo tem acesso ao tenant inteiro e quem pede não.</exception>
     public async Task<int> RevokeUserSessionsAsync(Guid organizationId, Guid userId, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
     {
+        const string operacao = "identity.session.revoke-all";
         var contexto = _context.GetRequired();
+
+        // Pré-checagens baratas, só para recusar cedo (sem tomar a trava). A decisão que vale é a de DENTRO da trava, logo abaixo.
         await RequireVisibleOrganizationAsync(contexto, organizationId, cancellationToken);
-        await AuditedAccess.RequireAsync(
-            _audit, contexto, Permission.UserManage, organizationId,
-            "identity.session.revoke-all", "user", userId.ToString(), cancellationToken);
+        await AuditedAccess.RequireAsync(_audit, contexto, Permission.UserManage, organizationId, operacao, "user", userId.ToString(), cancellationToken);
 
-        var alvo = (await _grants.ListAccessAsync(organizationId, cancellationToken)).Where(a => a.User.Id == userId).ToList();
-        if (alvo.Count == 0)
+        // 07.1 B1 (BL-58): a autoridade do responsável e o estado do alvo são RELIDOS sob a trava de admissão (a do requisitante pode ter sido revogada ou restringida enquanto esperava), e a revogação, a confirmação e o evento de sucesso
+        // ficam na MESMA transação. O mecanismo de sessões do Identity é GLOBAL por usuário (RevokeSessionsAsync derruba todas as sessões dele no tenant, de qualquer organização): por isso a organização da rota NÃO basta; vale a regra das
+        // operações globais, <see cref="UserAdminService.RequireAdministrableAsync"/> (a permissão em TODOS os escopos do alvo e a cobertura das permissões efetivas dele).
+        return await _admin.RunExclusiveAsync(async ct =>
         {
-            throw new IdentityResourceNotFoundException("Usuário");
-        }
+            var atual = await _admin.RefreshAuthorityAsync(contexto, ct);
+            await AuditedAccess.RequireAsync(_audit, atual, Permission.UserManage, organizationId, operacao, "user", userId.ToString(), ct);
 
-        _ = await _admin.RequireAdministrableAsync(contexto, userId, Permission.UserManage, "identity.session.revoke-all", cancellationToken);
+            var detalhe = await _admin.LoadVisibleForReadAsync(atual, userId, ct);
+            if (!detalhe.Grants.Any(g => g.OrganizationId == organizationId || g.OrganizationId is null))
+            {
+                throw new IdentityResourceNotFoundException("Usuário");
+            }
 
-        // H06-UI-09: a revogação e o registro da confirmação na MESMA transação (e sob a trava do tenant): ou os dois, ou nenhum.
-        var revogadas = await _admin.RunExclusiveAsync(async ct =>
-        {
-            var total = await _store.RevokeSessionsAsync(contexto.TenantId, userId, null, _clock.GetUtcNow(), ct);
-            await _admin.StoreConfirmationAsync(contexto, sensitive, userId, ct);
+            _ = await _admin.RequireAdministrableAsync(atual, userId, Permission.UserManage, operacao, ct); // 07.1 B2 (R5): operação global (E071-10-01: o alcance estrutural é parte da própria autorização global) (BL-58: também os vínculos do alvo)
+
+            // H06-UI-09: a revogação e o registro da confirmação na MESMA transação (e sob a trava do tenant): ou os dois, ou nenhum.
+            var total = await _store.RevokeSessionsAsync(atual.TenantId, userId, null, _clock.GetUtcNow(), ct);
+            await _admin.StoreConfirmationAsync(atual, sensitive, userId, ct);
+            await _admin.StoreSuccessAsync(atual, operacao, userId, ct);
             return total;
         }, cancellationToken);
-        await _audit.WriteAsync(new AuditEntry("identity.session.revoke-all", "user", userId.ToString(), AuditOutcome.Success), cancellationToken);
-        return revogadas;
     }
 
     private async Task RequireVisibleOrganizationAsync(RequestContext contexto, Guid organizationId, CancellationToken cancellationToken)

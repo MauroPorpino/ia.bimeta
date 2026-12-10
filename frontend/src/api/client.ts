@@ -6,6 +6,12 @@ import type {
   AgentPresence,
   AgentStatus,
   AdmissionResult,
+  AuditEventItem,
+  AssociateRequest,
+  AssociationResult,
+  LookupResult,
+  CatalogoDeMotivos,
+  StructureLinkInput,
   AdmitUserRequest,
   IssuedToken,
   ListUsersParams,
@@ -160,6 +166,11 @@ export function ehFalhaDeConexao(erro: unknown): boolean {
 }
 
 /** Texto para a faixa de erro: título e detalhe quando houver, sem repetir. */
+/** Só os campos do contrato (a interface pode carregar rótulos para exibir: eles nunca vão ao servidor). */
+function apenasVinculos(vinculos: StructureLinkInput[]): StructureLinkInput[] {
+  return vinculos.map((v) => ({ businessUnitId: v.businessUnitId ?? null, departmentId: v.departmentId ?? null }));
+}
+
 export function descreverErro(erro: unknown): string {
   if (erro instanceof ApiError) {
     return erro.detail && erro.detail !== erro.title ? `${erro.title}: ${erro.detail}` : erro.title;
@@ -418,7 +429,17 @@ export function createApi(opcoes: ApiOptions = {}) {
       requisitar<UserPage>('GET', '/users', { consulta: { search: p.search, role: p.role, organizationId: p.organizationId, status: p.status, page: p.page, pageSize: p.pageSize } }),
     obterUsuario: (id: string) => requisitar<UserDetail>('GET', rotaUsuario(id)),
     admitirUsuario: (organizationId: string, pedido: AdmitUserRequest) =>
-      requisitar<AdmissionResult>('POST', `/organizations/${encodeURIComponent(organizationId)}/users/admissions`, { corpo: pedido }),
+      requisitar<AdmissionResult>('POST', `/organizations/${encodeURIComponent(organizationId)}/users/admissions`, {
+        corpo: { ...pedido, ...(pedido.structureLinks ? { structureLinks: apenasVinculos(pedido.structureLinks) } : {}) },
+      }),
+    // DE-E07-A04: localizar pessoa existente pelo e-mail COMPLETO (só para associar; POST: o e-mail nunca vai na URL) e associá-la à organização de destino. O servidor exige de novo toda a autorização.
+    localizarPessoa: (organizationId: string, email: string) => requisitar<LookupResult>('POST', `/organizations/${encodeURIComponent(organizationId)}/users/lookup`, { corpo: { email } }),
+    associarPessoaExistente: (organizationId: string, pedido: AssociateRequest) =>
+      requisitar<AssociationResult>('POST', `/organizations/${encodeURIComponent(organizationId)}/users/associations`, {
+        corpo: { ...pedido, ...(pedido.structureLinks && pedido.structureLinks.length > 0 ? { structureLinks: apenasVinculos(pedido.structureLinks) } : { structureLinks: undefined }) },
+      }),
+    // O catálogo OFICIAL de motivos predefinidos (fonte única no servidor); consultar não autoriza operação alguma.
+    catalogoDeMotivos: () => requisitar<CatalogoDeMotivos>('GET', '/users/sensitive-reasons'),
     editarUsuario: (id: string, dados: { email: string; displayName: string }) => requisitar<UserListItem>('PUT', rotaUsuario(id), { corpo: dados }),
     // H06-UI-09: as operações sensíveis de usuário levam a confirmação (sempre true: só são chamadas depois do diálogo de confirmação) e o motivo; o servidor valida os dois.
     desativarUsuario: (id: string, motivo?: string) => requisitar<void>('POST', `${rotaUsuario(id)}/deactivate`, { corpo: { confirmed: true, reason: motivo } }),
@@ -427,8 +448,13 @@ export function createApi(opcoes: ApiOptions = {}) {
     cancelarTokenDoUsuario: (id: string) => requisitar<void>('DELETE', `${rotaUsuario(id)}/tokens`),
     cancelarAdmissao: (id: string) => requisitar<void>('POST', `${rotaUsuario(id)}/admission/cancel`),
     readmitirUsuario: (id: string) => requisitar<AdmissionResult>('POST', `${rotaUsuario(id)}/admission/readmit`),
-    definirPerfilNaOrganizacao: (organizationId: string, id: string, role: string, motivo?: string) =>
-      requisitar<void>('PUT', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/role`, { corpo: { role, confirmed: true, reason: motivo } }),
+    definirPerfilNaOrganizacao: (organizationId: string, id: string, role: string, motivo?: string, structureLinks?: StructureLinkInput[]) =>
+      requisitar<void>('PUT', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/role`, {
+        corpo: { role, confirmed: true, reason: motivo, ...(structureLinks && structureLinks.length > 0 ? { structureLinks: apenasVinculos(structureLinks) } : {}) },
+      }),
+    // Auditoria (AuditRead, escopo de tenant): o servidor decide; sem a permissão a resposta é 403.
+    listarEventosDeAuditoria: (p: { take?: number; operation?: string; resourceId?: string } = {}) =>
+      requisitar<AuditEventItem[]>('GET', '/audit-events', { consulta: { take: p.take, operation: p.operation, resourceId: p.resourceId } }),
     retirarVinculoComOrganizacao: (organizationId: string, id: string, motivo?: string) =>
       requisitar<void>('DELETE', `/organizations/${encodeURIComponent(organizationId)}/users/${encodeURIComponent(id)}/role`, { consulta: { confirmed: true, reason: motivo } }),
     definirPermissaoDoUsuario: (id: string, organizationId: string | null, permission: string, effect: PermissionEffect, motivo?: string) =>

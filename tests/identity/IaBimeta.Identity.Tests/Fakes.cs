@@ -108,6 +108,14 @@ internal sealed class IdentidadeEmMemoria : IUserRepository, IGrantRepository, I
     public List<UserOrganizationGrant> Concessoes { get; } = new();
     public List<Session> Sessoes { get; } = new();
 
+    /// <summary>
+    /// A outbox de auditoria do Identity (07.1 B1, BL-60): os eventos de SUCESSO das operações de usuário ficam aqui, na "transação" da operação, e só chegam à trilha (<see cref="AuditoriaEmMemoria"/>) pela entrega do Worker. Compartilhada por
+    /// todos os serviços montados sobre os mesmos dados.
+    /// </summary>
+    public List<PendingAudit> Pendentes { get; } = new();
+
+    public IEnumerable<AuditEntry> EntradasPendentes => Pendentes.Select(p => p.ToEntry());
+
     // IUserRepository
 
     public Task AddAsync(User user, UserOrganizationGrant initialGrant, CancellationToken cancellationToken)
@@ -184,22 +192,54 @@ internal sealed class IdentidadeEmMemoria : IUserRepository, IGrantRepository, I
         return Task.FromResult(Sessoes.FirstOrDefault(s => s.TokenHash.AsSpan().SequenceEqual(tokenHash)));
     }
 
-    public Task<bool> AddSessionAsync(Session session, CancellationToken cancellationToken)
+    /// <summary>E071-08-03: simula a operação concorrente que confirma ENTRE a validação da senha e a efetivação (executa uma única vez, no início da próxima gravação de sessão ou troca de credencial).</summary>
+    public Action? AntesDeEfetivar { get; set; }
+
+    /// <summary>Roda em TODAS as tentativas de efetivação (recebe o número da tentativa): simula contenção persistente.</summary>
+    public Action<int>? AoEfetivar { get; set; }
+
+    public int Efetivacoes { get; private set; }
+
+    public int ChamadasAddSession { get; private set; }
+
+    private void ExecutarGancho()
     {
-        // Como o banco: só grava a sessão se o usuário continua ativo.
-        if (Usuarios.FirstOrDefault(u => u.TenantId == session.TenantId && u.Id == session.UserId) is not { Status: UserStatus.Active })
+        Efetivacoes++;
+        var gancho = AntesDeEfetivar;
+        AntesDeEfetivar = null;
+        gancho?.Invoke();
+        AoEfetivar?.Invoke(Efetivacoes);
+    }
+
+    public Task<SessionAddOutcome> AddSessionAsync(Session session, string? expectedPasswordHash, CancellationToken cancellationToken)
+    {
+        ChamadasAddSession++;
+        ExecutarGancho();
+        // Como o banco: só grava a sessão se o usuário continua ativo (e, quando a sessão nasce de uma senha validada, se o hash validado ainda é o vigente).
+        if (Usuarios.FirstOrDefault(u => u.TenantId == session.TenantId && u.Id == session.UserId) is not { Status: UserStatus.Active } usuario)
+        {
+            return Task.FromResult(SessionAddOutcome.UserNotActive);
+        }
+
+        if (expectedPasswordHash is not null && !string.Equals(usuario.PasswordHash, expectedPasswordHash, StringComparison.Ordinal))
+        {
+            return Task.FromResult(SessionAddOutcome.CredentialChanged);
+        }
+
+        Sessoes.Add(session);
+        return Task.FromResult(SessionAddOutcome.Created);
+    }
+
+    public Task<bool> UpdatePasswordHashAsync(TenantId tenantId, Guid userId, string expectedCurrentHash, string newHash, CancellationToken cancellationToken)
+    {
+        var usuario = Usuarios.First(u => u.TenantId == tenantId && u.Id == userId);
+        if (!string.Equals(usuario.PasswordHash, expectedCurrentHash, StringComparison.Ordinal))
         {
             return Task.FromResult(false);
         }
 
-        Sessoes.Add(session);
+        usuario.ReplacePasswordHash(newHash);
         return Task.FromResult(true);
-    }
-
-    public Task UpdatePasswordHashAsync(TenantId tenantId, Guid userId, string newHash, CancellationToken cancellationToken)
-    {
-        Usuarios.First(u => u.TenantId == tenantId && u.Id == userId).ReplacePasswordHash(newHash);
-        return Task.CompletedTask;
     }
 
     public Task<IReadOnlyList<UserOrganizationGrant>> ListGrantsAsync(TenantId tenantId, Guid userId, CancellationToken cancellationToken) =>
@@ -318,6 +358,48 @@ internal sealed class IdentidadeEmMemoria : IUserRepository, IGrantRepository, I
         TokensUsados[token.Id] = now;
         return Task.FromResult(true);
     }
+
+    /// <summary>E071-06-04: a troca de credencial numa "transação" só (em memória não há desfazer: a atomicidade real é provada com PostgreSQL em <c>IaBimeta.IntegrationTests</c>); o evento vai para a outbox (<see cref="Pendentes"/>).</summary>
+    /// <summary>Quantas vezes o hash novo foi calculado (o PBKDF2 só deve rodar DEPOIS de o token ser consumido).</summary>
+    public int HashesCalculados { get; private set; }
+
+    public async Task<CredentialChangeResult> ReplaceCredentialAsync(CredentialChange change, CancellationToken cancellationToken)
+    {
+        ExecutarGancho();
+        var alvo = Usuarios.First(u => u.TenantId == change.TenantId && u.Id == change.UserId);
+        if ((change.ExpectedStatus is { } esperada && alvo.Status != esperada)
+            || (change.RequireKeptSessionActive && change.KeepSessionId is { } mantida && !Sessoes.Any(s => s.Id == mantida && s.RevokedAt is null)))
+        {
+            return new CredentialChangeResult(false, 0, CredentialChangeFailure.StateChanged);
+        }
+
+        if (change.ExpectedPasswordHash is { } validado && !string.Equals(alvo.PasswordHash, validado, StringComparison.Ordinal))
+        {
+            return new CredentialChangeResult(false, 0, CredentialChangeFailure.CredentialChanged);
+        }
+
+        if (change.ConsumeResetTokenHash is { } hash && !await TryConsumePasswordResetTokenAsync(change.TenantId, change.UserId, hash, change.Now, cancellationToken))
+        {
+            return new CredentialChangeResult(false, 0, CredentialChangeFailure.TokenNotConsumable);
+        }
+
+        HashesCalculados++;
+        alvo.ReplacePasswordHash(change.NewHash());
+        var revogadas = await RevokeSessionsAsync(change.TenantId, change.UserId, change.KeepSessionId, change.Now, cancellationToken);
+        await RevokePasswordResetTokensAsync(change.TenantId, change.UserId, change.Now, cancellationToken);
+        foreach (var chave in change.ClearThrottleKeys)
+        {
+            await ClearLoginThrottleAsync(change.TenantId, chave, cancellationToken);
+        }
+
+        Pendentes.Add(change.Success);
+        if (revogadas > 0 && change.SessionsRevoked is not null)
+        {
+            Pendentes.Add(change.SessionsRevoked);
+        }
+
+        return new CredentialChangeResult(true, revogadas);
+    }
 }
 
 /// <summary>Escritor de auditoria que sempre falha, para provar que a falha nunca vira sucesso silencioso.</summary>
@@ -362,7 +444,7 @@ internal sealed class AdminEmMemoria : IUserAdminStore
 
     public Task<T> RunExclusiveAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken) => action(cancellationToken);
 
-    public List<PendingAudit> PendingAudits { get; } = new();
+    public List<PendingAudit> PendingAudits => _dados.Pendentes;
 
     public Task AddPendingAuditAsync(PendingAudit audit, CancellationToken cancellationToken)
     {

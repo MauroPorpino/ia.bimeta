@@ -329,6 +329,7 @@ public sealed class AuthorizationApiTests(PostgresFixture banco)
         Assert.Equal(HttpStatusCode.Forbidden, await api.StatusAsync(gestor, HttpMethod.Post, $"/organizations/{a.Org1.Id}/users", NovoUsuario(EmailNovo(), "User")));
         Assert.Equal(HttpStatusCode.NoContent, await api.StatusAsync(gestor, HttpMethod.Post, "/auth/logout"));
 
+        await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarTodaAuditoriaAsync(api); // BL-60 (07.1 B1): os eventos de sucesso de usuario saem pela outbox, entregue pelo Worker
         using var resposta = await api.EnviarAsync(admin, HttpMethod.Get, "/audit-events?take=200");
         Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
         var texto = await resposta.Content.ReadAsStringAsync();

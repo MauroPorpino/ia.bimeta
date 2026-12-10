@@ -115,8 +115,9 @@ public sealed class EstruturaCorrecoesApiTests(PostgresFixture banco)
         var token = await s.Api.LoginAsync(restrito);
 
         var alvo = await banco.CriarUsuarioAsync(s.C.Tenant, org, Role.Attendant);
-        var vinculoA = await VincularAsync(s, token, alvo.Id, s.UnidadeA);
-        var vinculoC = await VincularAsync(s, token, alvo.Id, s.UnidadeC);
+        // E071-06-01 (07/12/2026): o alvo sem vínculo tem a organização inteira; o restrito não pode lhe acrescentar o PRIMEIRO vínculo (seria transformar a abrangência anterior). Quem tem a organização inteira o vincula.
+        var vinculoA = await VincularAsync(s, s.Admin, alvo.Id, s.UnidadeA);
+        var vinculoC = await VincularAsync(s, s.Admin, alvo.Id, s.UnidadeC);
 
         // Remoção que NÃO amplia (sobra um vínculo): continua funcionando.
         using (var primeiro = await s.Api.EnviarAsync(token, HttpMethod.Delete, $"/users/{alvo.Id}/structure-links/{vinculoA}")) { Assert.Equal(HttpStatusCode.NoContent, primeiro.StatusCode); }
@@ -151,8 +152,9 @@ public sealed class EstruturaCorrecoesApiTests(PostgresFixture banco)
         for (var rodada = 0; rodada < 4; rodada++)
         {
             var alvo = await banco.CriarUsuarioAsync(s.C.Tenant, org, Role.Attendant);
-            var vA = await VincularAsync(s, token, alvo.Id, s.UnidadeA);
-            var vC = await VincularAsync(s, token, alvo.Id, s.UnidadeC);
+            // E071-06-01: o primeiro vínculo de um alvo sem vínculo (organização inteira) é concedido por quem tem a organização inteira.
+            var vA = await VincularAsync(s, s.Admin, alvo.Id, s.UnidadeA);
+            var vC = await VincularAsync(s, s.Admin, alvo.Id, s.UnidadeC);
 
             var largada = new TaskCompletionSource();
             async Task<HttpStatusCode> RemoverAsync(Guid vinculo)

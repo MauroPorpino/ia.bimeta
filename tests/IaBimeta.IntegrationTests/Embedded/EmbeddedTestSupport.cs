@@ -111,6 +111,33 @@ internal static class EmbeddedTestSupport
     }
 
     /// <summary>
+    /// 07.1 B1 (BL-60): os eventos de sucesso das operações de usuário agora saem pela outbox do Identity, como no Worker. Entrega TUDO o que está pendente, de todos os tenants com linhas (o laço do <c>IdentityAuditReconciler</c>), e devolve
+    /// quantas entregou. Os testes que leem a trilha depois de uma operação de usuário chamam isto antes de ler.
+    /// </summary>
+    public static async Task<int> EntregarTodaAuditoriaAsync(ApiServer api)
+    {
+        IReadOnlyList<Guid> tenants;
+        using (var escopo = api.Services.CreateScope())
+        {
+            tenants = await escopo.ServiceProvider.GetRequiredService<IaBimeta.Identity.Application.IIdentityAuditOutbox>().ListTenantsWithPendingAsync(1000, CancellationToken.None);
+        }
+
+        var total = 0;
+        foreach (var tenant in tenants)
+        {
+            int entregues;
+            do
+            {
+                entregues = await EntregarAuditoriaAsync(api, new IaBimeta.SharedKernel.TenantId(tenant));
+                total += entregues;
+            }
+            while (entregues > 0);
+        }
+
+        return total;
+    }
+
+    /// <summary>
     /// Resumo EXATO do que a outbox do tenant guarda agora, "operação=quantidade" em ordem alfabética. Existe para as asserções detectarem auditoria ESPÚRIA (uma operação a mais, ou a mais de uma vez): comparar com
     /// "pelo menos N" deixaria passar um evento de sucesso de uma criação que foi desfeita.
     /// </summary>
@@ -241,6 +268,9 @@ internal sealed class EmbeddedCenario
         var organizacao = await banco.CriarOrganizacaoAsync(tenant, $"Organização {prefixo}");
         var admin = await banco.CriarAdministradorDoTenantAsync(tenant);
         api ??= await ApiServer.StartAsync("Production", EmbeddedTestSupport.Configuracao(configurar), relogio);
+
+        // 07.1 B1 (BL-60): o preparo (criar o administrador do tenant) agora deixa o evento de sucesso na outbox do Identity. Os testes do Embedded contam EXATAMENTE o que a outbox guarda do Embedded: o Worker já teria entregado o do preparo.
+        _ = await EmbeddedTestSupport.EntregarAuditoriaAsync(api, tenant.TenantId);
 
         var token = await api.LoginAsync(admin);
         var conexao = await api.CriarAsync<ConexaoDto>(token, "/embedded/connections", new

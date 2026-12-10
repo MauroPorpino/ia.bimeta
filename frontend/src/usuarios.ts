@@ -1,5 +1,5 @@
 import { ApiError, descreverErro } from './api/client';
-import type { CurrentUser, OrganizationSummary, PermissionCatalog, UserListItem, UserStatus } from './api/types';
+import type { CurrentUser, OrganizationSummary, PermissionCatalog, StructureLink, UserListItem, UserStatus } from './api/types';
 
 // Configurações → Usuários. O servidor aplica cada permissão (403 sem ela, 404 fora do alcance): a interface só decide o que mostrar.
 
@@ -102,6 +102,45 @@ export function agruparPorGrupo<T extends { group: string }>(itens: T[]): Array<
   return [...mapa.entries()].sort((a, b) => posicao(a[0]) - posicao(b[0])).map(([grupo, lista]) => ({ grupo, itens: lista }));
 }
 
+const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
+
+/**
+ * HOM-071-03: a abrangência por organização. Os vínculos com unidades e setores vêm da leitura oficial `GET /users/{id}/structure-links` (o contrato da lista não os traz);
+ * o servidor devolve TODOS os vínculos das organizações em que quem consulta tem `UserRead`. Por isso "organização inteira" só aparece com a leitura feita e a organização legível:
+ * sem a leitura (carregando, falha ou organização não legível) o texto diz que a abrangência está no detalhe, nunca que é integral.
+ * `vinculos`: indefinido ou nulo = informação indisponível. `podeLerVinculos`: a organização está entre as legíveis para quem consulta (só apresentação; o servidor decide).
+ */
+export function abrangenciaDoUsuario(
+  usuario: Pick<UserListItem, 'grants'>,
+  organizacoes: OrganizationSummary[],
+  vinculos?: readonly StructureLink[] | null,
+  podeLerVinculos: (organizacao: string) => boolean = () => false,
+): string {
+  if (usuario.grants.length === 0) {
+    return 'Sem vínculo';
+  }
+  const orgs = [...new Set(usuario.grants.map((g) => g.organizationId))];
+  return orgs
+    .map((org) => {
+      if (org === null) {
+        return 'Empresa inteira';
+      }
+      const nome = nomeDaOrganizacao(org, organizacoes);
+      if (!vinculos || !podeLerVinculos(org)) {
+        return `${nome} (abrangência no detalhe)`;
+      }
+      const daOrg = vinculos.filter((v) => v.organizationId === org);
+      if (daOrg.length === 0) {
+        return `${nome} (organização inteira)`;
+      }
+      const unidades = daOrg.filter((v) => v.departmentId === null).length;
+      const setores = daOrg.length - unidades;
+      const partes = [unidades > 0 ? plural(unidades, 'unidade', 'unidades') : null, setores > 0 ? plural(setores, 'setor', 'setores') : null].filter(Boolean).join(', ');
+      return daOrg.length === 1 ? `${nome}: ${partes}` : `${nome}: ${daOrg.length} vínculos (${partes})`;
+    })
+    .join('; ');
+}
+
 /** As permissões padrão de um perfil (no escopo de organização ou do tenant), só as que existem no catálogo. */
 export function permissoesPadraoDoPerfil(catalogo: PermissionCatalog, perfil: string, escopoDoTenant = false): PermissionCatalog['permissions'] {
   const papel = catalogo.roles.find((r) => r.role === perfil);
@@ -116,7 +155,8 @@ export function nomeDaOrganizacao(id: string | null, organizacoes: OrganizationS
   if (id === null) {
     return 'Empresa inteira';
   }
-  return organizacoes.find((o) => o.id === id)?.name ?? `Organização ${id.slice(0, 8)}`;
+  // Sem permissão para ler o nome, a apresentação é neutra (nunca um fragmento do identificador); nenhuma rota alternativa é consultada.
+  return organizacoes.find((o) => o.id === id)?.name ?? 'Outra organização';
 }
 
 /** Os perfis do usuário, um texto por vínculo: "Atendente (Matriz); Usuário (Empresa inteira)". */
@@ -152,6 +192,18 @@ export function mensagemDeErroDeUsuario(erro: unknown): string {
         return 'Esta operação deixaria a empresa sem administrador ativo.';
       }
     }
+    if (erro.status === 409 && erro.code === 'association-confirmation-invalid') {
+      return MENSAGEM_DE_IDENTIFICACAO_INVALIDADA;
+    }
+    if (erro.status === 409 && erro.code === 'association-already-member') {
+      return 'Esta pessoa já tem acesso a esta organização. Para alterar o perfil, abra-a na lista de usuários.';
+    }
+    if (erro.status === 409 && erro.code === 'association-not-eligible') {
+      return 'Esta pessoa não pode ser associada por este caminho.';
+    }
+    if (erro.status === 429) {
+      return 'Muitas consultas de pessoas em pouco tempo. Aguarde um instante e tente de novo.';
+    }
     if (erro.status === 403) {
       return 'Você não tem permissão para esta operação.';
     }
@@ -166,4 +218,88 @@ export function mensagemDeErroDeUsuario(erro: unknown): string {
 export function validadeDoToken(expiresAt: string): string {
   const data = new Date(expiresAt);
   return Number.isNaN(data.getTime()) ? expiresAt : data.toLocaleString('pt-BR');
+}
+
+/**
+ * A resposta não permite saber se a operação foi gravada (falha de rede, proxy sem corpo de problema, 5xx diferente de 503): a interface não repete a operação
+ * sozinha nem afirma que falhou ou que concluiu; orienta a conferir a lista. 503 com problema é a recusa por contenção ANTES da gravação.
+ */
+export function resultadoAmbiguo(erro: unknown): boolean {
+  if (!(erro instanceof ApiError)) {
+    return true;
+  }
+  return erro.semCorpo || erro.status === 0 || (erro.status >= 500 && erro.status !== 503);
+}
+
+export const MENSAGEM_DE_RESULTADO_AMBIGUO =
+  'Não foi possível confirmar se o cadastro foi concluído. Não repita agora: confira na lista de usuários (busque pelo e-mail) e só tente de novo se o usuário não aparecer.';
+
+/** E071-18-01: a identificação confirmada deixou de valer (vencida, adulterada, de outro contexto ou a pessoa mudou de e-mail). Sem dados pessoais: orienta a identificar e confirmar de novo. */
+export const MENSAGEM_DE_IDENTIFICACAO_INVALIDADA = 'A identificação da pessoa não vale mais. Consulte o e-mail de novo e confirme.';
+
+export function identificacaoInvalidada(erro: unknown): boolean {
+  return erro instanceof ApiError && erro.status === 409 && erro.code === 'association-confirmation-invalid';
+}
+
+export const MENSAGEM_DE_ASSOCIACAO_AMBIGUA =
+  'Não foi possível confirmar se a associação foi concluída. Não repita agora: confira na lista de usuários e só tente de novo se a pessoa não aparecer com acesso a esta organização.';
+
+/** Descrição objetiva de cada perfil, para a escolha no cadastro (as permissões vêm do catálogo do servidor, não daqui). */
+export const DESCRICAO_DO_PERFIL: Record<string, string> = {
+  OrganizationAdmin: 'Administra usuários e a estrutura da organização.',
+  Manager: 'Supervisiona filas e atendimentos da equipe.',
+  Attendant: 'Atende clientes nas filas autorizadas.',
+  User: 'Acesso básico, sem funções de atendimento ou administração.',
+};
+
+/** Operações de administração de usuário na trilha de auditoria (prefixos exibidos) e o rótulo de cada uma. Operação desconhecida aparece com o código original. */
+export const ROTULO_DA_OPERACAO_DE_USUARIO: Record<string, string> = {
+  'identity.user.admit': 'Cadastro de usuário',
+  'identity.user.lookup': 'Localização de pessoa por e-mail',
+  'identity.user.associate': 'Associação de pessoa existente',
+  'identity.user.create': 'Cadastro de usuário (legado)',
+  'identity.user.update': 'Alteração de dados',
+  'identity.user.deactivate': 'Desativação',
+  'identity.user.reactivate': 'Reativação',
+  'identity.user.readmit': 'Nova admissão',
+  'identity.user.admission.cancel': 'Cancelamento de admissão',
+  'identity.first-access.issue': 'Token de primeiro acesso',
+  'identity.token.cancel': 'Cancelamento de token',
+  'identity.password.reset.issue': 'Redefinição de acesso emitida',
+  'identity.session.revoke-all': 'Revogação de sessões',
+  'identity.grant.set': 'Perfil definido',
+  'identity.grant.revoke': 'Acesso à organização revogado',
+  'identity.permission.override.set': 'Permissão individual definida',
+  'identity.permission.override.remove': 'Permissão individual removida',
+  'identity.permission.override.reset': 'Permissões restauradas ao perfil',
+  'identity.structure-link.add': 'Vínculo adicionado',
+  'identity.structure-link.remove': 'Vínculo removido',
+  'identity.structure-link.remove-last': 'Último vínculo removido (amplia o acesso)',
+  'identity.user.sessions.revoke': 'Revogação de sessões',
+  'identity.user.permission.set': 'Permissão individual definida',
+  'identity.user.permission.remove': 'Permissão individual removida',
+  'identity.user.role.change': 'Perfil alterado',
+  // HOM-071-02: operações sensíveis da 07.1 registradas só como `.confirmed`, que apareciam com o código técnico.
+  'identity.user.permission.reset': 'Permissões restauradas ao perfil',
+  'identity.user.role.revoke': 'Acesso à organização revogado',
+  'identity.permission.override.set.grant': 'Permissão individual concedida',
+  'identity.permission.override.set.deny': 'Permissão individual restringida',
+};
+
+export function ehOperacaoDeUsuario(operacao: string): boolean {
+  return (
+    operacao in ROTULO_DA_OPERACAO_DE_USUARIO ||
+    ['identity.user.', 'identity.grant.', 'identity.permission.override.', 'identity.structure-link.', 'identity.first-access.', 'identity.token.'].some((p) => operacao.startsWith(p))
+  );
+}
+
+/** O rótulo da operação. O registro `.confirmed` é a confirmação (com o motivo) da operação sensível: aparece como "(confirmação)". Código desconhecido volta como está. */
+export function rotuloDaOperacao(operacao: string): string {
+  const confirmacao = operacao.endsWith('.confirmed');
+  const base = operacao.replace(/\.confirmed$/, '').replace(/\.$/, '');
+  const rotulo = ROTULO_DA_OPERACAO_DE_USUARIO[base];
+  if (!rotulo) {
+    return operacao;
+  }
+  return confirmacao ? `${rotulo} (confirmação)` : rotulo;
 }

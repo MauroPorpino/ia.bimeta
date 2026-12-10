@@ -121,7 +121,8 @@ public static class IdentityEndpoints
             }
 
             var motivo = SensitiveOperation.Require(requisicao.Confirmed, requisicao.Reason, SensitiveKind.RoleChange, reasonRequired: true);
-            await servico.GrantRoleAsync(organizationId, userId, papel, ct, new SensitiveAudit("identity.user.role.change.confirmed", motivo));
+            var vinculos = requisicao.StructureLinks?.Select(l => l is null ? null : new StructureLinkRequest(l.BusinessUnitId, l.DepartmentId)).ToList(); // 07.1 B2: acrescentados na MESMA transação
+            await servico.GrantRoleAsync(organizationId, userId, papel, ct, new SensitiveAudit("identity.user.role.change.confirmed", motivo), vinculos);
             return Results.NoContent();
         });
 
@@ -222,6 +223,19 @@ public static class IdentityEndpoints
         catch (AccessDeniedException)
         {
             return Results.Problem(title: "Acesso negado", detail: "Você não tem permissão para esta operação.", statusCode: StatusCodes.Status403Forbidden);
+        }
+        catch (UserLookupThrottledException ex)
+        {
+            contexto.HttpContext.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(ex.RetryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return Results.Problem(title: "Muitas consultas", detail: "Muitas consultas de pessoas. Tente novamente em instantes.", statusCode: StatusCodes.Status429TooManyRequests, extensions: Code("lookup-throttled"));
+        }
+        catch (AssociationConfirmationInvalidException ex)
+        {
+            return Results.Problem(title: "Identificação inválida", detail: ex.Message, statusCode: StatusCodes.Status409Conflict, extensions: Code("association-confirmation-invalid"));
+        }
+        catch (UserNotEligibleForAssociationException ex)
+        {
+            return Results.Problem(title: "Pessoa não elegível", detail: ex.Message, statusCode: StatusCodes.Status409Conflict, extensions: Code(ex.Code));
         }
         catch (IdentityResourceNotFoundException ex)
         {

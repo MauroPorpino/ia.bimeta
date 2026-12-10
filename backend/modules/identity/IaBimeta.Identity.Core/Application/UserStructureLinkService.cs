@@ -74,7 +74,9 @@ public sealed class UserStructureLinkService
         {
             contexto = await _admin.RefreshAuthorityAsync(contexto, ct); // E06-03: a autoridade PERSISTIDA agora, dentro da trava (a da requisição pode ter sido revogada ou restringida enquanto esperava)
             await RequireManageNowAsync(contexto, organizationId, operacao, userId, ct);
-            _ = await _admin.RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
+            // E071-06-01 e E071-06-03: local à organização do vínculo. A abrangência ANTERIOR do alvo ali precisa caber na de quem acrescenta (quem é restrito não transforma a organização inteira de ninguém numa abrangência que passaria a lhe parecer
+            // alcançável); o vínculo novo (o resultado) precisa caber na dele, logo abaixo.
+            _ = await _admin.RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct, localOrganizationId: organizationId);
             await RequireWithinOwnStructureAsync(contexto, organizationId, businessUnitId, departmentId, operacao, userId, ct);
 
             // O vínculo restringe uma concessão que já existe: sem concessão na organização (nem no tenant) não há o que restringir.
@@ -93,7 +95,7 @@ public sealed class UserStructureLinkService
 
             var vinculo = UserStructureLink.Create(contexto.TenantId, userId, organizationId, businessUnitId, departmentId, _clock.GetUtcNow(), contexto.Principal?.UserId);
             await _links.AddAsync(vinculo, ct);
-            await _audit.WriteAsync(new AuditEntry(operacao, "user", userId.ToString(), AuditOutcome.Success), ct);
+            await _admin.StoreSuccessAsync(contexto, operacao, userId, ct); // BL-60: pela outbox, na MESMA transação do vínculo (antes ficava gravado direto, antes do commit)
             return UserStructureLinkView.From(vinculo);
         }, cancellationToken);
     }
@@ -116,7 +118,7 @@ public sealed class UserStructureLinkService
             var vinculo = await _links.FindAsync(userId, linkId, ct) ?? throw new IdentityResourceNotFoundException("Vínculo");
             contexto = await _admin.RefreshAuthorityAsync(contexto, ct); // E06-03: a autoridade PERSISTIDA agora, dentro da trava (a da requisição pode ter sido revogada ou restringida enquanto esperava)
             await RequireManageNowAsync(contexto, inicial.OrganizationId, operacao, userId, ct);
-            _ = await _admin.RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct);
+            _ = await _admin.RequireAdministrableAsync(contexto, userId, Permission.UserManage, operacao, ct, localOrganizationId: vinculo.OrganizationId); // E071-06-01 e E071-06-03: local; a abrangência anterior inteira do alvo na organização precisa caber na de quem remove
             await RequireWithinOwnStructureAsync(contexto, vinculo.OrganizationId, vinculo.BusinessUnitId, vinculo.DepartmentId, operacao, userId, ct);
 
             // Remover o ÚLTIMO vínculo da organização devolve ao usuário a organização inteira: só quem tem a organização inteira pode conceder isso (E06-03). O resultado efetivo é o que conta, não o ato de remover.
@@ -138,7 +140,7 @@ public sealed class UserStructureLinkService
             }
 
             // Ratificação 03: remover o ÚLTIMO vínculo restritivo AMPLIA o acesso (a organização inteira): fica distinguido na auditoria.
-            await _audit.WriteAsync(new AuditEntry(restantes == 0 ? "identity.structure-link.remove-last" : operacao, "user", userId.ToString(), AuditOutcome.Success), ct);
+            await _admin.StoreSuccessAsync(contexto, restantes == 0 ? "identity.structure-link.remove-last" : operacao, userId, ct); // BL-60: pela outbox, na MESMA transação da remoção
             return true;
         }, cancellationToken);
     }
@@ -167,25 +169,8 @@ public sealed class UserStructureLinkService
         throw new AccessDeniedException(Permission.UserManage);
     }
 
-    private async Task ValidateTargetAsync(Guid organizationId, Guid? businessUnitId, Guid? departmentId, CancellationToken cancellationToken)
-    {
-        if (businessUnitId is { } unidade && await _units.FindOrganizationIdAsync(unidade, cancellationToken) != organizationId)
-        {
-            throw new IdentityValidationException("A unidade informada não existe ou não pertence à organização.");
-        }
-
-        if (departmentId is { } setor)
-        {
-            var posicao = await _structure.FindDepartmentAsync(setor, cancellationToken) ?? throw new IdentityValidationException("O setor informado não existe.");
-            var valido = posicao.OrganizationId == organizationId
-                ? businessUnitId is null || posicao.BusinessUnitId == businessUnitId
-                : await _structure.DepartmentServesAsync(setor, organizationId, businessUnitId, cancellationToken); // setor compartilhado: só se ele de fato atende esta organização
-            if (!valido)
-            {
-                throw new IdentityValidationException("O setor informado não pertence à organização (nem a atende).");
-            }
-        }
-    }
+    private Task ValidateTargetAsync(Guid organizationId, Guid? businessUnitId, Guid? departmentId, CancellationToken cancellationToken) =>
+        StructureTargets.ValidateAsync(_units, _structure, organizationId, businessUnitId, departmentId, cancellationToken); // a mesma regra que a admissão e a concessão de perfil usam (07.1 B2)
 
     private async Task RequireVisibleOrganizationAsync(RequestContext contexto, Guid organizationId, CancellationToken cancellationToken)
     {

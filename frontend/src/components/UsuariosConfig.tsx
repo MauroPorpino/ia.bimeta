@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ApiClient } from '../api/client';
-import type { CurrentUser, IssuedToken, OrganizationSummary, PermissionCatalog, UserPage, UserUsage } from '../api/types';
-import { PERFIS, ROTULO_SITUACAO, completarCatalogo, SITUACOES_DO_FILTRO, mensagemDeErroDeUsuario, organizacoesCom, perfisDoUsuario, pode, rotuloDoPerfil } from '../usuarios';
+import type { CurrentUser, IssuedToken, OrganizationSummary, PermissionCatalog, StructureLink, UserPage, UserUsage } from '../api/types';
+import { PERFIS, ROTULO_SITUACAO, abrangenciaDoUsuario, podeNoTenant, completarCatalogo, SITUACOES_DO_FILTRO, mensagemDeErroDeUsuario, organizacoesCom, perfisDoUsuario, pode, rotuloDoPerfil } from '../usuarios';
 import { NovoUsuario } from './NovoUsuario';
 import { TokenEmitido } from './TokenEmitido';
 import { UsuarioDetalhe } from './UsuarioDetalhe';
 import { UsoDeUsuarios } from './UsoDeUsuarios';
+import { AuditoriaDeUsuarios } from './AuditoriaDeUsuarios';
+import { ProvedorDeMotivos } from './MotivosOficiais';
 
 interface Props {
   api: ApiClient;
@@ -43,6 +45,8 @@ export function UsuariosConfig({ api, me }: Props) {
   const [recarga, setRecarga] = useState(0);
   const [selecionado, setSelecionado] = useState<string | null>(null);
   const [cadastrando, setCadastrando] = useState(false);
+  // DE-E07-A04: aviso da associação concluída (a pessoa já existia: sem token e sem vaga nova).
+  const [aviso, setAviso] = useState<string | null>(null);
   // O token vive SÓ aqui, em memória, enquanto o diálogo está aberto: nunca em storage, URL ou log.
   const [token, setToken] = useState<TokenAberto | null>(null);
 
@@ -109,6 +113,25 @@ export function UsuariosConfig({ api, me }: Props) {
     };
   }, [api, filtros, numero, recarga]);
 
+  // HOM-071-03: os vínculos (unidades e setores) de cada usuário DA PÁGINA, pela leitura oficial já existente. Falha ou ausência = indisponível (nunca "organização inteira").
+  const [vinculos, setVinculos] = useState<Record<string, StructureLink[] | null>>({});
+  useEffect(() => {
+    let vivo = true;
+    setVinculos({});
+    const alvos = (pagina?.items ?? []).filter((u) => u.grants.some((g) => g.organizationId !== null && pode(me, 'UserRead', g.organizationId)));
+    void Promise.all(
+      alvos.map((u) =>
+        api.listarVinculosDeEstrutura(u.id).then(
+          (lidos): [string, StructureLink[] | null] => [u.id, Array.isArray(lidos) ? lidos : null],
+          (): [string, StructureLink[] | null] => [u.id, null],
+        ),
+      ),
+    ).then((pares) => vivo && setVinculos(Object.fromEntries(pares)));
+    return () => {
+      vivo = false;
+    };
+  }, [api, me, pagina]);
+
   function aplicar(evento: FormEvent) {
     evento.preventDefault();
     setNumero(1);
@@ -122,10 +145,12 @@ export function UsuariosConfig({ api, me }: Props) {
   }
 
   const podeCadastrar = organizacoesCom(me, 'UserManage', organizacoes).length > 0;
+  const nomesDeUsuario = new Map<string, string>([[me.id, me.displayName], ...(pagina?.items ?? []).map((u): [string, string] => [u.id, u.displayName])]);
   const total = pagina?.total ?? 0;
   const paginas = Math.max(1, Math.ceil(total / POR_PAGINA));
 
   return (
+    <ProvedorDeMotivos api={api}>
     <div className="config-usuarios">
       <UsoDeUsuarios uso={uso} erro={erroDoUso} />
 
@@ -207,6 +232,11 @@ export function UsuariosConfig({ api, me }: Props) {
               {erroDaLista}
             </p>
           )}
+          {aviso && (
+            <p className="aviso" role="status">
+              {aviso}
+            </p>
+          )}
           {pagina === null && !erroDaLista && <p className="discreto">Carregando...</p>}
           {pagina?.items.length === 0 && <p className="discreto">Nenhum usuário encontrado.</p>}
           {pagina && pagina.items.length > 0 && (
@@ -217,6 +247,7 @@ export function UsuariosConfig({ api, me }: Props) {
                   <th>Nome</th>
                   <th>E-mail</th>
                   <th>Perfil</th>
+                  <th>Abrangência</th>
                   <th>Situação</th>
                   <th>Personalizado</th>
                 </tr>
@@ -224,17 +255,18 @@ export function UsuariosConfig({ api, me }: Props) {
               <tbody>
                 {pagina.items.map((u) => (
                   <tr key={u.id} aria-selected={selecionado === u.id}>
-                    <td>
+                    <td data-rotulo="Nome">
                       <button type="button" className="btn-link" aria-label={`Abrir ${u.displayName}`} onClick={() => setSelecionado(u.id)}>
                         {u.displayName}
                       </button>
                     </td>
-                    <td>{u.email}</td>
-                    <td>{perfisDoUsuario(u, organizacoes)}</td>
-                    <td>
+                    <td data-rotulo="E-mail">{u.email}</td>
+                    <td data-rotulo="Perfil">{perfisDoUsuario(u, organizacoes)}</td>
+                    <td data-rotulo="Abrangência">{abrangenciaDoUsuario(u, organizacoes, vinculos[u.id], (org) => pode(me, 'UserRead', org))}</td>
+                    <td data-rotulo="Situação">
                       <span className="etiqueta">{ROTULO_SITUACAO[u.status]}</span>
                     </td>
-                    <td>{u.customized ? 'Sim' : 'Não'}</td>
+                    <td data-rotulo="Personalizado">{u.customized ? 'Sim' : 'Não'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -284,7 +316,14 @@ export function UsuariosConfig({ api, me }: Props) {
           organizacoes={organizacoes}
           catalogo={catalogo}
           onCancelar={() => setCadastrando(false)}
+          onAssociada={(resultado) => {
+            setCadastrando(false);
+            setSelecionado(resultado.userId);
+            setRecarga((r) => r + 1);
+            setAviso(`${resultado.displayName} agora tem acesso à organização. Mesmo cadastro e mesma vaga: nenhuma vaga nova foi usada.`);
+          }}
           onCriado={(resultado) => {
+            setAviso(null);
             setCadastrando(false);
             setSelecionado(resultado.user.id);
             setRecarga((r) => r + 1);
@@ -293,7 +332,11 @@ export function UsuariosConfig({ api, me }: Props) {
         />
       )}
 
+      {/* BL-61: a auditoria só é montada (e só consulta o servidor) para quem tem AuditRead no tenant; administrador local não a recebe por ser administrador. */}
+      {podeNoTenant(me, 'AuditRead') && <AuditoriaDeUsuarios api={api} nomesDeUsuario={nomesDeUsuario} />}
+
       {token && <TokenEmitido titulo={token.titulo} paraQuem={token.paraQuem} token={token.emitido.token} expiresAt={token.emitido.expiresAt} onFechar={() => setToken(null)} />}
     </div>
+    </ProvedorDeMotivos>
   );
 }

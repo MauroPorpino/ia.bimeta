@@ -34,8 +34,59 @@ public static class SensitiveOperation
         [SensitiveKind.LinkRemoval] = ["reorganizacao", "mudanca-de-funcao", "correcao-de-cadastro", "outro"],
     };
 
-    /// <summary>Os códigos permitidos para a operação (a interface espelha esta lista com as descrições).</summary>
+    /// <summary>
+    /// A descrição em português de cada código (fonte ÚNICA: a interface a consulta pelo catálogo, não a mantém). Todo código de <see cref="Codes"/> precisa ter descrição (garantido por teste).
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> Descriptions = new Dictionary<string, string>
+    {
+        ["saiu-da-empresa"] = "A pessoa saiu da empresa",
+        ["afastamento"] = "Afastamento temporário",
+        ["solicitacao-do-usuario"] = "Solicitação do próprio usuário",
+        ["erro-de-cadastro"] = "Erro de cadastro",
+        ["mudanca-de-funcao"] = "Mudança de função",
+        ["reorganizacao"] = "Reorganização da equipe",
+        ["correcao-de-cadastro"] = "Correção de cadastro",
+        ["saiu-da-organizacao"] = "A pessoa saiu da organização",
+        ["necessidade-operacional"] = "Necessidade operacional",
+        ["reducao-de-acesso"] = "Redução de acesso",
+        ["suspeita-de-vazamento"] = "Suspeita de vazamento de acesso",
+        ["aparelho-perdido"] = "Aparelho perdido ou roubado",
+        ["troca-de-acesso"] = "Troca de acesso",
+        ["outro"] = "Outro motivo",
+    };
+
+    /// <summary>A operação de auditoria (registro de confirmação) → a operação sensível cujo catálogo de motivos vale para ela.</summary>
+    private static readonly IReadOnlyDictionary<string, SensitiveKind> KindsByAuditOperation = new Dictionary<string, SensitiveKind>(StringComparer.Ordinal)
+    {
+        ["identity.user.deactivate.confirmed"] = SensitiveKind.Deactivate,
+        ["identity.user.role.change.confirmed"] = SensitiveKind.RoleChange,
+        ["identity.user.role.revoke.confirmed"] = SensitiveKind.RoleRevoke,
+        ["identity.user.associate.confirmed"] = SensitiveKind.RoleChange,
+        ["identity.user.permission.set.confirmed"] = SensitiveKind.Permission,
+        ["identity.user.permission.remove.confirmed"] = SensitiveKind.Permission,
+        ["identity.user.permission.reset.confirmed"] = SensitiveKind.Permission,
+        ["identity.user.sessions.revoke.confirmed"] = SensitiveKind.Sessions,
+        ["identity.structure-link.remove.confirmed"] = SensitiveKind.LinkRemoval,
+        ["identity.structure-link.remove-last.confirmed"] = SensitiveKind.LinkRemoval,
+    };
+
+    /// <summary>Os códigos permitidos para a operação (o catálogo consultável pela interface é montado a partir desta lista).</summary>
     public static IReadOnlyList<string> AllowedCodes(SensitiveKind kind) => Codes[kind];
+
+    /// <summary>A descrição de um código oficial; nula para código desconhecido (nunca devolve o próprio texto recebido).</summary>
+    public static string? Describe(string code) => Descriptions.TryGetValue(code, out var d) ? d : null;
+
+    /// <summary>O catálogo oficial: cada operação sensível com seus códigos e descrições, na ordem de <see cref="Codes"/>. Só metadados fixos; nenhum dado histórico.</summary>
+    public static IReadOnlyList<(SensitiveKind Kind, IReadOnlyList<(string Code, string Description)> Reasons)> Catalog() =>
+        Enum.GetValues<SensitiveKind>()
+            .Select(k => (k, (IReadOnlyList<(string Code, string Description)>)Codes[k].Select(c => (c, Descriptions[c])).ToList()))
+            .ToList();
+
+    /// <summary>
+    /// Verdadeiro SOMENTE se o registro de auditoria é de uma operação sensível conhecida E o motivo é, byte a byte, um dos códigos oficiais DESTA operação. Qualquer outra coisa (texto antigo, código de outra operação, valor desconhecido) não é reconhecida.
+    /// </summary>
+    public static bool IsRecognized(string auditOperation, string reason) =>
+        KindsByAuditOperation.TryGetValue(auditOperation, out var kind) && Array.Exists(Codes[kind], c => string.Equals(c, reason, StringComparison.Ordinal));
 
     /// <summary>Exige a confirmação e, se pedido, o motivo; devolve o código validado (ou nulo, quando não obrigatório e não informado).</summary>
     /// <exception cref="IdentityValidationException">Sem confirmação, sem o motivo obrigatório ou com código fora da lista da operação.</exception>

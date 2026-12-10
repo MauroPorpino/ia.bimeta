@@ -998,6 +998,7 @@ label:has(> input:disabled) {
 
 .areas {
   display: flex;
+  flex-wrap: wrap; /* 07.1 B3: em 390 px as abas quebram de linha em vez de alargar a página inteira */
   gap: 0.25rem;
 }
 
@@ -1294,8 +1295,18 @@ label:has(> input:disabled) {
   overflow-x: auto;
 }
 
-.tabela-usuarios th,
+.tabela-usuarios th {
+  white-space: nowrap;
+}
+
+/* 07.1 B3: as células quebram linha (nome, e-mail, perfis, abrangência): a tabela cabe na coluna em vez de rolar para esconder Perfil, Abrangência e Situação. */
 .tabela-usuarios td {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.tabela-usuarios .etiqueta,
+.auditoria-usuarios .etiqueta {
   white-space: nowrap;
 }
 
@@ -2114,4 +2125,208 @@ label:has(> input:disabled) {
   .seletor-contexto select {
     max-width: 9rem;
   }
+}
+
+/* ---- 07.1 B3 (complementação): cadastro de usuário, seletor de vínculos, confirmações e auditoria em telas estreitas ---- */
+.perfis-do-cadastro {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.perfis-do-cadastro legend {
+  padding: 0;
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+  font-size: 0.9em;
+}
+
+.opcao-de-perfil {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-weight: 400 !important;
+}
+
+.opcao-de-perfil input {
+  flex: none;
+  margin-top: 0.25rem;
+}
+
+.opcao-de-perfil span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Fieldsets e details nativos têm largura mínima do conteúdo: sem isto o diálogo ganha rolagem horizontal quando "Avançado" abre. */
+.dialogo,
+.dialogo form,
+.dialogo fieldset,
+.dialogo details,
+.vinculos-estrutura {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dialogo fieldset {
+  overflow-wrap: anywhere;
+}
+
+.dialogo .filtros {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-end;
+}
+
+.dialogo .filtros label {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+
+.dialogo select,
+.dialogo input:not([type='checkbox']):not([type='radio']) {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.dialogo .acoes {
+  flex-wrap: wrap;
+}
+
+.auditoria-usuarios .tabela-rolavel,
+.config-usuarios .tabela-rolavel {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (max-width: 480px) {
+  .dialogo-fundo {
+    padding: 0.5rem;
+  }
+
+  .dialogo {
+    padding: 0.9rem;
+    max-height: 94vh;
+  }
+}
+
+/* A tabela de auditoria também quebra linha nas células; em telas muito estreitas a rolagem própria da tabela continua aceitável. */
+.auditoria-usuarios td {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.auditoria-usuarios h2 {
+  font-size: 1.05rem;
+}
+
+/* ---- 07.1 B3: telas estreitas (≤ 480 px): o cabeçalho quebra linha, os textos do diálogo quebram e as tabelas viram cartões (cada célula com o seu rótulo), sem esconder coluna nem rolar. ---- */
+.topo-usuario {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dialogo p,
+.dialogo li {
+  overflow-wrap: anywhere;
+}
+
+.opcao-de-perfil {
+  flex-direction: row !important;
+}
+
+/* Lista de usuários: cartões até 1100 px (com o detalhe aberto, seis colunas com e-mail longo não cabem em 1024 px sem esconder informação). */
+@media (max-width: 1100px) {
+  .tabela-usuarios,
+  .tabela-usuarios tbody,
+  .tabela-usuarios tr,
+  .tabela-usuarios td {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .tabela-usuarios thead {
+    position: absolute;
+    left: -9999px; /* só visualmente oculto: continua disponível para leitores de tela */
+  }
+
+  .tabela-usuarios tr {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--borda);
+  }
+
+  .tabela-usuarios td {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.15rem 0;
+    border: 0;
+    text-align: right;
+    min-width: 0;
+    overflow-wrap: anywhere; /* em item flex, só "anywhere" reduz o tamanho mínimo: e-mail longo quebra em vez de forçar rolagem */
+  }
+
+  .tabela-usuarios td::before {
+    content: attr(data-rotulo);
+    flex: none;
+    font-weight: 600;
+    text-align: left;
+  }
+}
+
+/* Auditoria: cartões em telas muito estreitas. */
+@media (max-width: 480px) {
+  .auditoria-usuarios table,
+  .auditoria-usuarios tbody,
+  .auditoria-usuarios tr,
+  .auditoria-usuarios td {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .auditoria-usuarios thead,
+  .auditoria-usuarios caption {
+    position: absolute;
+    left: -9999px;
+  }
+
+  .auditoria-usuarios tr {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--borda);
+  }
+
+  .auditoria-usuarios td {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.15rem 0;
+    border: 0;
+    text-align: right;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .auditoria-usuarios td::before {
+    content: attr(data-rotulo);
+    flex: none;
+    font-weight: 600;
+    text-align: left;
+  }
+}
+
+/* Opção de perfil: o rádio fica na mesma linha do texto, que ocupa o resto da largura. */
+.opcao-de-perfil {
+  flex-wrap: nowrap !important;
+}
+
+.opcao-de-perfil span {
+  flex: 1 1 0;
+  min-width: 0;
 }

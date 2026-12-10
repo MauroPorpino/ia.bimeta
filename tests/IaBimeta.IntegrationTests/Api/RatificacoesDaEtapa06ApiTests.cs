@@ -230,24 +230,7 @@ public sealed class RatificacoesDaEtapa06ApiTests(PostgresFixture banco)
     // ---------------------------------------------------------------- R03
 
     /// <summary>Espera, olhando o banco, até haver <paramref name="quantas"/> sessões aguardando trava consultiva (as requisições estão paradas na trava de admissão).</summary>
-    private async Task AguardarEsperasPorTravaAsync(int quantas)
-    {
-        await using var conexao = new NpgsqlConnection(banco.ConnectionString);
-        await conexao.OpenAsync();
-        var limite = DateTime.UtcNow.AddSeconds(30);
-        while (DateTime.UtcNow < limite)
-        {
-            await using var comando = new NpgsqlCommand("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", conexao);
-            if ((long)(await comando.ExecuteScalarAsync())! >= quantas)
-            {
-                return;
-            }
-
-            await Task.Delay(25);
-        }
-
-        throw new TimeoutException("As requisições não chegaram à espera pela trava.");
-    }
+    private Task AguardarEsperasPorTravaAsync(Cena s, int quantas) => BarreiraDaAdmissaoPorPid.AguardarEsperasAsync(s.C.Tenant.TenantId, quantas);
 
     [Fact]
     public async Task R03_remover_o_ultimo_vinculo_restritivo_amplia_o_acesso_e_so_quem_tem_a_organizacao_inteira_o_faz_com_auditoria_propria()
@@ -278,12 +261,103 @@ public sealed class RatificacoesDaEtapa06ApiTests(PostgresFixture banco)
         using (var fora = await s.Api.EnviarAsync(tokenRestrito, HttpMethod.Post, $"/users/{alvo.Id}/structure-links", new { organizationId = a, businessUnitId = u2 })) { Assert.Equal(HttpStatusCode.Forbidden, fora.StatusCode); }
 
         // Limitação preventiva do BL-38 (Ratificação 05, Etapa 07): o restrito não admite nem cria usuário na organização onde é restrito.
-        using (var admissao = await s.Api.EnviarAsync(tokenRestrito, HttpMethod.Post, $"/organizations/{a}/users/admissions", new { name = "Novo", email = $"novo-{Sufixo()}@teste.local" })) { Assert.NotEqual(HttpStatusCode.Created, admissao.StatusCode); }
+        // 07.1 B1 (TC-18): a prova antiga enviava um corpo INVÁLIDO ({ name, email }, sem role) e só exigia "diferente de 201", então passaria também por 400. A prova forte é a do helper: corpo válido e 403 pela regra de alcance.
+        await ProvarLimitacaoPreventivaDoBl38Async(s, tokenRestrito, restrito.Id, a);
 
         // Restringir mais não amplia: o restrito pode vincular o alvo à própria Filial 01 mesmo (idempotente) e quem tem a organização inteira remove o último com auditoria PRÓPRIA.
         using (var geral = await s.Api.EnviarAsync(s.Admin, HttpMethod.Delete, $"/users/{alvo.Id}/structure-links/{vinculo1}")) { Assert.Equal(HttpStatusCode.NoContent, geral.StatusCode); }
+        _ = await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarAuditoriaAsync(s.Api, s.C.Tenant.TenantId); // BL-60: o sucesso sai pela outbox, entregue pelo Worker
         Assert.Contains(await s.C.AuditoriaAsync("identity.structure-link.remove-last", alvo.Id.ToString()), e => e.Outcome == AuditOutcome.Success);
         Assert.Contains(await s.C.AuditoriaAsync("identity.structure-link.remove", alvo.Id.ToString()), e => e.Outcome == AuditOutcome.Denied);
+    }
+
+    /// <summary>
+    /// A fotografia do que o tenant guarda nas tabelas que uma admissão tocaria (usuários, concessões, ajustes, vínculos de estrutura, tokens, sessões e a outbox de auditoria do Identity). Comparar antes e depois de uma
+    /// operação recusada prova que NADA ficou persistido, em vez de confiar só no status HTTP.
+    /// </summary>
+    private static async Task<string> FotografiaDoTenantAsync(Guid tenant)
+    {
+        await using var conexao = new NpgsqlConnection(TestDatabase.ConnectionString);
+        await conexao.OpenAsync();
+        var tabelas = new[] { "users", "user_organization_grants", "user_permission_overrides", "user_structure_links", "password_reset_tokens", "sessions", "audit_outbox" };
+        var partes = new List<string>();
+        foreach (var tabela in tabelas)
+        {
+            await using var comando = new NpgsqlCommand($"SELECT count(*) FROM identity.{tabela} WHERE tenant_id = @t", conexao);
+            comando.Parameters.AddWithValue("t", tenant);
+            partes.Add($"{tabela}={(long)(await comando.ExecuteScalarAsync())!}");
+        }
+
+        return string.Join(";", partes);
+    }
+
+    private static async Task<long> UsuariosComEmailAsync(Guid tenant, string email)
+    {
+        await using var conexao = new NpgsqlConnection(TestDatabase.ConnectionString);
+        await conexao.OpenAsync();
+        await using var comando = new NpgsqlCommand("SELECT count(*) FROM identity.users WHERE tenant_id = @t AND email = @e", conexao);
+        comando.Parameters.AddWithValue("t", tenant);
+        comando.Parameters.AddWithValue("e", email);
+        return (long)(await comando.ExecuteScalarAsync())!;
+    }
+
+    /// <summary>
+    /// TC-18 (07.1 B1): a limitação preventiva do BL-38 provada com CORPO VÁLIDO. O mesmo corpo (e-mail, nome, perfil, idioma) que o administrador da organização inteira consegue enviar (201, controle) é recusado com 403 quando quem envia é
+    /// restrito por vínculos; a recusa vem da regra de alcance da concessão (negação auditada sobre o recurso "user", sem recurso informado), não de falta de UserManage (que seria sobre "organization"); e nada é persistido
+    /// (nem usuário, nem concessão, nem vínculo, nem token, nem sessão, nem registro na outbox de auditoria, nem evento de sucesso na trilha).
+    /// </summary>
+    private static async Task ProvarLimitacaoPreventivaDoBl38Async(Cena s, string tokenRestrito, Guid restritoId, Guid organizacao)
+    {
+        var tenant = s.C.Tenant.TenantId.Value;
+        var rota = $"/organizations/{organizacao}/users/admissions";
+
+        // Controle 1: o corpo ANTIGO do teste ({ name, email }, sem role) é inválido para qualquer autoridade: o administrador da organização inteira também recebe 400. Era isso que fazia o teste antigo passar por 400.
+        using (var corpoAntigo = await s.Api.EnviarAsync(s.Admin, HttpMethod.Post, rota, new { name = "Novo", email = $"antigo-{Sufixo()}@teste.local" }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, corpoAntigo.StatusCode);
+        }
+
+        // Controle 2: o corpo VÁLIDO é aceito por quem tem a organização inteira (a recusa abaixo, portanto, não vem do corpo).
+        var corpoValido = (string email) => new { email, displayName = "Novo usuário", role = "Attendant", preferredLocale = "pt-BR" };
+        using (var controle = await s.Api.EnviarAsync(s.Admin, HttpMethod.Post, rota, corpoValido($"controle-{Sufixo()}@teste.local")))
+        {
+            Assert.Equal(HttpStatusCode.Created, controle.StatusCode);
+        }
+
+        var emailRecusado = $"novo-{Sufixo()}@teste.local";
+        var antes = await FotografiaDoTenantAsync(tenant);
+
+        using var admissao = await s.Api.EnviarAsync(tokenRestrito, HttpMethod.Post, rota, corpoValido(emailRecusado));
+        Assert.Equal(HttpStatusCode.Forbidden, admissao.StatusCode);
+        var problema = await admissao.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(403, problema.GetProperty("status").GetInt32());
+        Assert.Equal("Acesso negado", problema.GetProperty("title").GetString());
+
+        // Nada persistido.
+        Assert.Equal(antes, await FotografiaDoTenantAsync(tenant));
+        Assert.Equal(0, await UsuariosComEmailAsync(tenant, emailRecusado));
+
+        // A causa está na trilha: negação do restrito sobre o recurso "user" (regra de alcance), nunca sobre a organização (falta de UserManage), e nenhum sucesso dele.
+        var doRestrito = (await s.C.AuditoriaAsync("identity.user.admit")).Where(e => e.ActorUserId == restritoId).ToList();
+        var negacao = Assert.Single(doRestrito, e => e.Outcome == AuditOutcome.Denied);
+        Assert.Equal("user", negacao.ResourceType);
+        Assert.Null(negacao.ResourceId);
+        Assert.DoesNotContain(doRestrito, e => e.Outcome == AuditOutcome.Success);
+        Assert.DoesNotContain(doRestrito, e => e.ResourceType == "organization");
+    }
+
+    [Fact]
+    public async Task TC18_limitacao_preventiva_do_BL38_com_corpo_valido_e_403_pela_regra_de_alcance_sem_nada_persistido()
+    {
+        var s = await MontarAsync("rat03-tc18");
+        await using var servidor = s.Api;
+        var a = s.C.OrganizacaoId;
+        var u1 = await UnidadeAsync(s, a, "Filial 01");
+        var restrito = await banco.CriarUsuarioAsync(s.C.Tenant, a, Role.OrganizationAdmin);
+        _ = await VincularAsync(s, restrito.Id, a, u1);
+        var tokenRestrito = await s.Api.LoginAsync(restrito);
+
+        await ProvarLimitacaoPreventivaDoBl38Async(s, tokenRestrito, restrito.Id, a);
     }
 
     [Fact]
@@ -317,8 +391,13 @@ public sealed class RatificacoesDaEtapa06ApiTests(PostgresFixture banco)
         var l2 = await VincularAsync(s, alvo.Id, a, u2);
         var adminU1 = await banco.CriarUsuarioAsync(s.C.Tenant, a, Role.OrganizationAdmin);
         var adminU2 = await banco.CriarUsuarioAsync(s.C.Tenant, a, Role.OrganizationAdmin);
-        _ = await VincularAsync(s, adminU1.Id, a, u1);
-        _ = await VincularAsync(s, adminU2.Id, a, u2);
+        // E071-06-01: quem remove precisa alcançar TODA a abrangência anterior do alvo (U1 e U2); por isso os dois administradores alcançam as duas unidades e a disputa é só pela última remoção.
+        foreach (var admin in new[] { adminU1, adminU2 })
+        {
+            _ = await VincularAsync(s, admin.Id, a, u1);
+            _ = await VincularAsync(s, admin.Id, a, u2);
+        }
+
         var token1 = await s.Api.LoginAsync(adminU1);
         var token2 = await s.Api.LoginAsync(adminU2);
 
@@ -335,7 +414,7 @@ public sealed class RatificacoesDaEtapa06ApiTests(PostgresFixture banco)
 
         var r1 = s.Api.EnviarAsync(token1, HttpMethod.Delete, $"/users/{alvo.Id}/structure-links/{l1}");
         var r2 = s.Api.EnviarAsync(token2, HttpMethod.Delete, $"/users/{alvo.Id}/structure-links/{l2}");
-        await AguardarEsperasPorTravaAsync(2);
+        await AguardarEsperasPorTravaAsync(s, 2);
         Assert.False(r1.IsCompleted || r2.IsCompleted, "as duas remoções deveriam estar paradas na trava de admissão");
         presa.SetResult();
         await segurando;

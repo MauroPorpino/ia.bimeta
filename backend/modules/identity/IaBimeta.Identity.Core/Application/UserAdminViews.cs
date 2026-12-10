@@ -42,6 +42,22 @@ public sealed record UserDetailView(
     bool HasLiveFirstAccessToken,
     IReadOnlyList<PermissionEntryView> Permissions);
 
+/// <summary>DE-E07-A04: o resultado MÍNIMO da localização por e-mail completo, só para associar: nada de outras organizações, perfis, permissões, vínculos, sessões ou situação.</summary>
+public enum AssociationLookupOutcome
+{
+    NotFound,
+    Eligible,
+    AlreadyMember,
+    NotEligible,
+}
+
+/// <param name="DisplayName">Só quando <see cref="AssociationLookupOutcome.Eligible"/> (identificação mínima para a confirmação).</param>
+/// <param name="Reference">E071-18-01: só quando Eligible: a referência OPACA da identidade confirmada, que a associação apresenta de volta (ver <see cref="AssociationReferenceProtector"/>).</param>
+public sealed record AssociationLookupView(AssociationLookupOutcome Outcome, string? DisplayName, string? Reference = null);
+
+/// <summary>DE-E07-A04: a associação concluída (a pessoa passa a ter acesso à organização, portanto o responsável já a enxerga nela).</summary>
+public sealed record AssociationView(Guid UserId, string DisplayName);
+
 public sealed record UserPageView(IReadOnlyList<UserListItemView> Items, int Total, int Page, int PageSize);
 
 /// <summary>A admissão pronta: o usuário pendente e o token de primeiro acesso EM CLARO (mostrado uma única vez a quem admitiu).</summary>

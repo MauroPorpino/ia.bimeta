@@ -17,6 +17,8 @@ public static class RolePermissions
     };
 
     // O usuário comum ainda não lê atendimentos: o acesso do atendente vem por fila e equipe, no ContactCenter (etapa 4).
+    // D07.1-1 (emenda ao ADR 0042, 06/12/2026): o Supervisor SUPERVISIONA (lê atendimentos, supervisiona filas), mas NÃO opera atendimento por padrão: sem ConversationManage. Atuar também como atendente é uma
+    // concessão individual expressa dessa permissão (ajuste individual), sem outro usuário, perfil ou licença.
     private static readonly Permission[] ManagerPermissions =
     {
         Permission.OrganizationRead,
@@ -24,7 +26,6 @@ public static class RolePermissions
         Permission.StructureManage,
         Permission.UserRead,
         Permission.ConversationRead,
-        Permission.ConversationManage,
         Permission.ChannelRead,
         Permission.QueueRead,
         Permission.QueueSupervise,

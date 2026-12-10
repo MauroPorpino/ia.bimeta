@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/client';
 import type { CurrentUser, PermissionCatalog, UserDetail, UserListItem, UserUsage } from '../api/types';
 import { ADMINISTRADOR, chamadasDe, criarFetch, json, problema } from '../test/helpers';
+import { ROTA_DO_CATALOGO_DE_MOTIVOS } from '../test/catalogo-de-motivos';
 import { UsuariosConfig } from './UsuariosConfig';
 
 const ORG = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -65,6 +66,9 @@ function rotas(extras: Parameters<typeof criarFetch>[0] = {}) {
   return {
     'GET /users/usage': json(usoPadrao()),
     'GET /users/permission-catalog': json(CATALOGO),
+    ...ROTA_DO_CATALOGO_DE_MOTIVOS,
+    [`POST /organizations/${ORG}/users/lookup`]: json({ outcome: 'NotFound' }),
+    [`POST /organizations/${OUTRA_ORG}/users/lookup`]: json({ outcome: 'NotFound' }),
     'GET /organizations': json([
       { id: ORG, name: 'Matriz' },
       { id: OUTRA_ORG, name: 'Filial' },
@@ -187,10 +191,12 @@ describe('Configurações → Usuários: cadastro e token único', () => {
   async function preencher(u: ReturnType<typeof userEvent.setup>) {
     await u.click(await screen.findByRole('button', { name: 'Cadastrar usuário' }));
     const dialogo = await screen.findByRole('dialog', { name: 'Cadastrar usuário' });
-    await u.type(within(dialogo).getByLabelText('Nome completo'), 'Nina Nova');
-    await u.type(within(dialogo).getByLabelText('E-mail'), 'nina@demo-a.local');
+    // B3 + DE-E07-A04: com mais de uma organização autorizada a pessoa escolhe; o e-mail completo vem primeiro (a localização diz que a pessoa é nova); o perfil é escolhido por opção com descrição.
     await u.selectOptions(within(dialogo).getByLabelText('Organização'), ORG);
-    await u.selectOptions(within(dialogo).getByLabelText('Perfil'), 'Attendant');
+    await u.type(within(dialogo).getByLabelText('E-mail'), 'nina@demo-a.local');
+    await u.click(within(dialogo).getByRole('button', { name: 'Continuar' }));
+    await u.type(await within(dialogo).findByLabelText('Nome completo'), 'Nina Nova');
+    await u.click(within(dialogo).getByRole('radio', { name: /Atendente/ }));
     return dialogo;
   }
 
@@ -204,7 +210,7 @@ describe('Configurações → Usuários: cadastro e token único', () => {
     const dialogo = await preencher(u);
     // A prévia das permissões padrão do perfil escolhido aparece por grupo funcional.
     expect(within(dialogo).getByText('Filas')).toBeTruthy();
-    expect(within(dialogo).getByText('Ver filas')).toBeTruthy();
+    expect(within(within(dialogo).getByLabelText('Permissões padrão do perfil Atendente')).getByText('Ver filas')).toBeTruthy();
 
     await u.click(within(dialogo).getByRole('button', { name: 'Cadastrar' }));
 
@@ -264,10 +270,14 @@ describe('Configurações → Usuários: cadastro e token único', () => {
     const u = userEvent.setup();
     await u.click(await screen.findByRole('button', { name: 'Cadastrar usuário' }));
     const dialogo = await screen.findByRole('dialog');
+    await u.selectOptions(within(dialogo).getByLabelText('Organização'), ORG);
+    await u.type(within(dialogo).getByLabelText('E-mail'), 'nina@demo-a.local');
+    await u.click(within(dialogo).getByRole('button', { name: 'Continuar' }));
+    await within(dialogo).findByLabelText('Nome completo');
 
-    expect((within(dialogo).getByRole('option', { name: 'Administrador' }) as HTMLOptionElement).disabled).toBe(true);
-    expect((within(dialogo).getByRole('option', { name: 'Supervisor' }) as HTMLOptionElement).disabled).toBe(true);
-    expect((within(dialogo).getByRole('option', { name: 'Atendente' }) as HTMLOptionElement).disabled).toBe(false);
+    expect((within(dialogo).getByRole('radio', { name: /Administrador/ }) as HTMLInputElement).disabled).toBe(true);
+    expect((within(dialogo).getByRole('radio', { name: /Supervisor/ }) as HTMLInputElement).disabled).toBe(true);
+    expect((within(dialogo).getByRole('radio', { name: /Atendente/ }) as HTMLInputElement).disabled).toBe(false);
   });
 });
 

@@ -129,11 +129,67 @@ export interface ListUsersParams {
   pageSize?: number;
 }
 
+/** Vínculo pedido junto da admissão ou da concessão de perfil; a organização vem da rota, nunca do corpo. */
+export interface StructureLinkInput {
+  businessUnitId?: string | null;
+  departmentId?: string | null;
+}
+
+/** Ajuste individual pedido na admissão: no escopo da organização da rota; exige `confirmed` na requisição e um código de motivo por ajuste. */
+export interface AdmissionOverride {
+  permission: string;
+  effect: PermissionEffect;
+  reason: string;
+}
+
 export interface AdmitUserRequest {
   email: string;
   displayName: string;
   role: string;
   preferredLocale?: string | null;
+  /** Gravados NA MESMA transação da admissão (BL-38): nunca em chamadas posteriores. */
+  structureLinks?: StructureLinkInput[];
+  permissionOverrides?: AdmissionOverride[];
+  confirmed?: boolean;
+}
+
+/** DE-E07-A04: o resultado MÍNIMO da localização por e-mail completo (só para associar). O nome vem só quando Eligible. */
+export interface LookupResult {
+  outcome: 'NotFound' | 'Eligible' | 'AlreadyMember' | 'NotEligible';
+  displayName?: string | null;
+  /** E071-18-01: só quando Eligible: a referência OPACA e assinada da identidade confirmada; a associação a apresenta de volta (o e-mail não é reenviado). */
+  reference?: string | null;
+}
+
+export interface AssociateRequest {
+  reference: string;
+  role: string;
+  confirmed: boolean;
+  reason: string;
+  structureLinks?: StructureLinkInput[];
+}
+
+export interface AssociationResult {
+  userId: string;
+  displayName: string;
+}
+
+/** Evento da trilha de auditoria (GET /audit-events). O motivo NUNCA vem bruto: só `reasonStatus`, e `reasonCode`/`reasonDescription` quando o servidor reconhece o código oficial da operação. */
+export type { CatalogoDeMotivos } from '../motivos';
+
+export interface AuditEventItem {
+  id: string;
+  occurredAt: string;
+  actorUserId: string | null;
+  actorOrigin: string;
+  operation: string;
+  resourceType: string;
+  resourceId: string | null;
+  outcome: string;
+  /** None = sem motivo registrado; Recognized = código oficial da operação (com descrição); Unavailable = há registro, mas o servidor não o expõe (histórico/não reconhecido). O texto bruto nunca é devolvido. */
+  reasonStatus?: 'None' | 'Recognized' | 'Unavailable';
+  reasonCode?: string | null;
+  reasonDescription?: string | null;
 }
 
 /** O token entregue UMA ÚNICA VEZ (primeiro acesso ou redefinição): nunca é guardado nem registrado em log. */
@@ -418,7 +474,10 @@ export interface AgentPresence {
 /** Corpo comum de claim, release e return-to-ai (ItemActionRequest). */
 export interface ItemActionRequest {
   requestId: string;
-  reason?: string | null;
+  /** None = sem motivo registrado; Recognized = código oficial da operação (com descrição); Unavailable = há registro, mas o servidor não o expõe (histórico/não reconhecido). O texto bruto nunca é devolvido. */
+  reasonStatus?: 'None' | 'Recognized' | 'Unavailable';
+  reasonCode?: string | null;
+  reasonDescription?: string | null;
 }
 
 /**

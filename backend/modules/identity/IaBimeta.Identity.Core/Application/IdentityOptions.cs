@@ -44,6 +44,21 @@ public sealed class IdentityOptions
     /// <summary>Janela do limite de taxa das chamadas assinadas por identidade autenticada ou conhecida (E1-R).</summary>
     public TimeSpan IntegrationRateWindow { get; set; } = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// E071-18-01: a chave (base64, no mínimo 32 bytes) que assina a REFERÊNCIA da identidade confirmada na localização (<see cref="AssociationReferenceProtector"/>). Várias instâncias da API precisam COMPARTILHAR a mesma chave (configuração do ambiente, nunca arquivo
+    /// versionado). Sem chave configurada, cada processo usa uma chave aleatória própria: uma instância só aceita as referências que ela mesma emitiu e a associação por outra instância é recusada com orientação para nova identificação (falha segura, nunca associação errada).
+    /// </summary>
+    public string? AssociationReferenceKey { get; set; }
+
+    /// <summary>E071-18-01: a validade da referência da identidade confirmada (curta: o administrador identifica e confirma em seguida).</summary>
+    public TimeSpan AssociationReferenceLifetime { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>DE-E07-A04: a janela do limite de localizações de usuário existente por e-mail (por pessoa autenticada do tenant).</summary>
+    public TimeSpan LookupRateWindow { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>DE-E07-A04: quantas localizações (e associações por e-mail) uma pessoa autenticada faz por janela. Freio contra varredura de e-mails, não contabilidade de uso.</summary>
+    public int LookupPermitsPerActor { get; set; } = 20;
+
     /// <summary>Falhas de autenticação toleradas por chave conhecida e por janela; depois, a chave é recusada até a janela virar.</summary>
     public int IntegrationPermitsPerKey { get; set; } = 30;
 
@@ -66,6 +81,32 @@ public sealed class IdentityOptions
     /// Confere os parâmetros do Embedded na partida (falha na configuração, nunca no meio de uma requisição): ticket de 10 s a 5 min, sessão embutida de 1 min a 8 h, janela de assinatura de 30 s a 10 min, nonce lembrado por
     /// mais que o dobro da janela, ao menos uma sessão por usuário externo e carência de rotação de até 7 dias.
     /// </summary>
+    /// <summary>E071-18-01: a configuração da referência da identidade confirmada é conferida na SUBIDA (não só na primeira associação): validade entre 5 segundos e 1 hora; chave, se configurada, em base64 com ao menos 32 bytes.</summary>
+    public void ValidateAssociationReference()
+    {
+        if (AssociationReferenceLifetime < TimeSpan.FromSeconds(5) || AssociationReferenceLifetime > TimeSpan.FromHours(1))
+        {
+            throw new InvalidOperationException("Identity:AssociationReferenceLifetime deve ficar entre 5 segundos e 1 hora.");
+        }
+
+        if (string.IsNullOrWhiteSpace(AssociationReferenceKey))
+        {
+            return;
+        }
+
+        try
+        {
+            if (Convert.FromBase64String(AssociationReferenceKey).Length < 32)
+            {
+                throw new InvalidOperationException("Identity:AssociationReferenceKey deve ter ao menos 32 bytes.");
+            }
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("Identity:AssociationReferenceKey deve ser base64.");
+        }
+    }
+
     public void ValidateEmbedded()
     {
         if (EmbeddedTicketLifetime < TimeSpan.FromSeconds(10) || EmbeddedTicketLifetime > TimeSpan.FromMinutes(5))

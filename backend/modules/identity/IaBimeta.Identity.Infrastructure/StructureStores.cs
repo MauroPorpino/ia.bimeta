@@ -48,10 +48,12 @@ internal sealed class StructureLinkStore : IStructureLinkStore, IStructureLinkRe
 internal sealed class StructureMappingStore : IStructureMappingStore
 {
     private readonly IdentityDbContext _db;
+    private readonly IdentityOptions _options;
 
-    public StructureMappingStore(IdentityDbContext db)
+    public StructureMappingStore(IdentityDbContext db, IdentityOptions options)
     {
         _db = db;
+        _options = options;
     }
 
     public async Task<IReadOnlyList<StructureMapping>> ListAsync(Guid connectionId, MappedStructureKind? kind, string? search, CancellationToken cancellationToken)
@@ -77,19 +79,31 @@ internal sealed class StructureMappingStore : IStructureMappingStore
     public Task<StructureMapping?> FindByCodeAsync(Guid connectionId, MappedStructureKind kind, string externalCode, CancellationToken cancellationToken) =>
         _db.StructureMappings.AsNoTracking().FirstOrDefaultAsync(m => m.ConnectionId == connectionId && m.Kind == kind && m.ExternalCode == externalCode, cancellationToken);
 
-    public async Task AddAsync(StructureMapping mapping, CancellationToken cancellationToken)
-    {
-        _db.StructureMappings.Add(mapping);
-        await SaveAsync(cancellationToken);
-    }
+    public Task AddAsync(StructureMapping mapping, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
+        GravarAsync(mapping.TenantId, authorize, () => _db.StructureMappings.Add(mapping), cancellationToken);
 
-    public Task SaveChangesAsync(CancellationToken cancellationToken) => SaveAsync(cancellationToken);
+    public Task SaveChangesAsync(TenantId tenantId, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken) =>
+        GravarAsync(tenantId, authorize, null, cancellationToken);
 
-    private async Task SaveAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// E071-08-04: a transação toma PRIMEIRO a trava de admissão do tenant (a mesma que serializa toda alteração de autoridade) e, sob ela, chama o delegado que relê a autoridade persistida do responsável; só então escreve.
+    /// Uma retirada de EmbedManage confirmada antes desta admissão efetiva impede a escrita; a que vier depois espera esta transação. Só código do Identity (as leituras do Tenancy aconteceram ANTES, sem trava): nenhuma
+    /// ordem de travas nova entre Identity e Tenancy. Teto de espera por trava (<see cref="IdentityOptions.EmbeddedLockTimeout"/>): estourá-lo vira 503, nunca 500.
+    /// </summary>
+    private async Task GravarAsync(TenantId tenantId, Func<CancellationToken, Task> authorize, Action? preparar, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(authorize);
         try
         {
+            await using var transacao = await _db.Database.BeginTransactionAsync(cancellationToken);
+            var ms = ((int)_options.EmbeddedLockTimeout.TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('lock_timeout', {ms}, true)", cancellationToken);
+            var chaveDaTrava = UserAdmissionLock.KeyFor(tenantId);
+            await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({chaveDaTrava}, 0))", cancellationToken);
+            await authorize(cancellationToken);
+            preparar?.Invoke();
             await _db.SaveChangesAsync(cancellationToken);
+            await transacao.CommitAsync(cancellationToken);
         }
         catch (DbUpdateException ex) when (IsUnique(ex, StructureMappingConfiguration.UniqueCodeIndex))
         {
@@ -98,6 +112,10 @@ internal sealed class StructureMappingStore : IStructureMappingStore
         catch (DbUpdateException ex) when (IsUnique(ex, StructureMappingConfiguration.UniqueTargetIndex))
         {
             throw new StructureMappingConflictException("Esta estrutura já tem um código externo nesta conexão.");
+        }
+        catch (Exception ex) when (PostgresErrors.IsTransientContention(ex))
+        {
+            throw new EmbeddedBusyException(ex);
         }
     }
 

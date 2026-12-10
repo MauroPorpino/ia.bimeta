@@ -95,7 +95,7 @@ public class RolePermissionsTests
     }
 
     [Fact]
-    public void Gestor_acrescenta_gerir_estrutura_ver_usuarios_ler_e_gerir_conversas_e_ler_canais_filas_e_integracoes()
+    public void Gestor_acrescenta_gerir_estrutura_ver_usuarios_ler_conversas_e_ler_canais_filas_e_integracoes_sem_operar_atendimento()
     {
         Assert.Equal(
             new HashSet<Permission>
@@ -104,8 +104,7 @@ public class RolePermissionsTests
                 Permission.StructureRead,
                 Permission.StructureManage,
                 Permission.UserRead,
-                Permission.ConversationRead,
-                Permission.ConversationManage,
+                Permission.ConversationRead, // D07.1-1: lê e supervisiona; NÃO opera atendimento por padrão (sem ConversationManage)
                 Permission.ChannelRead,
                 Permission.QueueRead,
                 Permission.QueueSupervise, // H06-FUN-01: o gerente supervisiona (lê o conteúdo) as filas sem restrição de participação; não gere filas
@@ -232,8 +231,20 @@ public class RolePermissionsTests
         Assert.DoesNotContain(Permission.SystemOperation, Permissoes(papel, null));
     }
 
+    [Fact]
+    public void D07_1_1_O_Supervisor_le_conversas_mas_nao_as_gere_e_o_escopo_segue_o_da_concessao()
+    {
+        var daOrganizacao = RolePermissions.Expand(Role.Manager, Organizacao).Where(p => p.Permission is Permission.ConversationRead or Permission.ConversationManage).ToList();
+        var doTenant = RolePermissions.Expand(Role.Manager, null).Where(p => p.Permission is Permission.ConversationRead or Permission.ConversationManage).ToList();
+
+        Assert.Equal(Permission.ConversationRead, Assert.Single(daOrganizacao).Permission);
+        Assert.Equal(Organizacao, daOrganizacao[0].OrganizationId);
+        Assert.Equal(Permission.ConversationRead, Assert.Single(doTenant).Permission);
+        Assert.Null(doTenant[0].OrganizationId);
+    }
+
     [Theory]
-    [InlineData(Role.Manager)]
+    [InlineData(Role.Attendant)]
     [InlineData(Role.OrganizationAdmin)]
     public void Quem_le_conversas_tambem_as_gere_na_mesma_organizacao_e_o_escopo_segue_o_da_concessao(Role papel)
     {

@@ -30,20 +30,23 @@ public interface IIntegrationSecretProtector
 /// </summary>
 public interface IEmbeddedStore
 {
-    Task AddConnectionAsync(IntegrationConnection connection, PendingAudit audit, CancellationToken cancellationToken);
+    /// <summary>E071-08-01: cria a conexão SOB a trava de admissão do tenant; <paramref name="authorize"/> relê a autoridade antes de qualquer escrita.</summary>
+    Task AddConnectionAsync(IntegrationConnection connection, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
     /// <summary>A conexão do tenant, ou <c>null</c>. Com <paramref name="forUpdate"/> vem rastreada para alteração (grave com <see cref="SaveChangesAsync"/>).</summary>
     Task<IntegrationConnection?> FindConnectionAsync(TenantId tenantId, Guid connectionId, bool forUpdate, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<IntegrationConnection>> ListConnectionsAsync(TenantId tenantId, CancellationToken cancellationToken);
 
-    Task SaveChangesAsync(TenantId tenantId, PendingAudit audit, CancellationToken cancellationToken);
+    /// <summary>Grava a conexão rastreada e a auditoria na MESMA transação, sob a trava de admissão do tenant (E071-08-01): <paramref name="authorize"/> relê a autoridade ANTES da gravação; se negar, nada é gravado.</summary>
+    Task SaveChangesAsync(TenantId tenantId, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
     /// <summary>
     /// Grava a mudança de estado da conexão (rastreada) e, se <paramref name="revokeSessionsAt"/> vier, avança a marca de revogação (monotônica) e a auditoria na MESMA transação: ou os três confirmam, ou nenhum.
     /// A limpeza física das sessões é outro passo, repetível.
     /// </summary>
-    Task SaveConnectionStatusAsync(TenantId tenantId, Guid connectionId, PendingAudit audit, DateTimeOffset? revokeSessionsAt, CancellationToken cancellationToken);
+    /// <remarks>E071-08-01: a transação toma PRIMEIRO a trava de admissão do tenant e chama <paramref name="authorize"/> antes de qualquer escrita (ativar a conexão devolve acesso às chaves existentes).</remarks>
+    Task SaveConnectionStatusAsync(TenantId tenantId, Guid connectionId, PendingAudit audit, DateTimeOffset? revokeSessionsAt, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
     /// <summary>A chave e a conexão pelo identificador público da chave (único). Não filtra por tenant: o tenant é o da linha.</summary>
     Task<IntegrationKeyLookup?> FindKeyAsync(Guid keyId, CancellationToken cancellationToken);
@@ -53,11 +56,16 @@ public interface IEmbeddedStore
     /// <summary>
     /// Cria a chave sob trava da conexão: recusa se já há <see cref="IntegrationKey.MaxActivePerConnection"/> utilizáveis e, se <paramref name="expireOthersAt"/> for informado, programa o fim das outras utilizáveis
     /// (rotação). Devolve <c>false</c> quando o limite foi atingido.
+    /// <para>
+    /// 07.1 (E071-06-02): uma chave é CREDENCIAL, então a autoridade de quem a emite é decidida no ponto efetivo da admissão, e não antes de esperar as travas. O store abre a transação, toma PRIMEIRO a trava de admissão do tenant (a mesma
+    /// que serializa toda alteração de autoridade) e só então chama <paramref name="authorize"/> (que relê a autoridade persistida e lança se ela já não basta: nada é gravado). Depois vêm a trava da conexão e a gravação. Ordem de travas:
+    /// admissão do tenant, conexão, chaves (a admissão vem antes de tudo, como nos demais caminhos do store que a tomam).
+    /// </para>
     /// </summary>
-    Task<bool> TryAddKeyAsync(IntegrationKey key, DateTimeOffset? expireOthersAt, PendingAudit audit, DateTimeOffset now, CancellationToken cancellationToken);
+    Task<bool> TryAddKeyAsync(IntegrationKey key, DateTimeOffset? expireOthersAt, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
-    /// <summary>Revoga a chave. Devolve <c>false</c> se não existe na conexão do tenant ou já estava revogada.</summary>
-    Task<bool> RevokeKeyAsync(TenantId tenantId, Guid connectionId, Guid keyId, PendingAudit audit, DateTimeOffset now, CancellationToken cancellationToken);
+    /// <summary>Revoga a chave. Devolve <c>false</c> se não existe na conexão do tenant ou já estava revogada. E071-08-01: sob a trava de admissão do tenant, com <paramref name="authorize"/> antes da escrita.</summary>
+    Task<bool> RevokeKeyAsync(TenantId tenantId, Guid connectionId, Guid keyId, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
     /// <summary>Registra o nonce de forma atômica. Devolve <c>false</c> se já foi usado nesta chave (repetição).</summary>
     Task<bool> TryRecordNonceAsync(TenantId tenantId, Guid keyId, string nonce, DateTimeOffset expiresAt, CancellationToken cancellationToken);
@@ -68,12 +76,13 @@ public interface IEmbeddedStore
 
     Task<ExternalIdentity?> FindIdentityByIdAsync(TenantId tenantId, Guid connectionId, Guid identityId, CancellationToken cancellationToken);
 
-    /// <summary>Grava o vínculo. Devolve <c>false</c> se o identificador externo ou o usuário já têm vínculo nesta conexão.</summary>
-    Task<bool> TryAddIdentityAsync(ExternalIdentity identity, PendingAudit audit, CancellationToken cancellationToken);
+    /// <summary>Grava o vínculo. Devolve <c>false</c> se o identificador externo ou o usuário já têm vínculo nesta conexão. E071-08-01: sob a trava de admissão do tenant, com <paramref name="authorize"/> antes da escrita (um vínculo novo abre acesso).</summary>
+    Task<bool> TryAddIdentityAsync(ExternalIdentity identity, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
     /// <summary>Muda o estado do vínculo. Ao DESATIVAR, o estado, a marca de revogação (monotônica, em <paramref name="now"/>) e a auditoria confirmam na MESMA transação; a limpeza física das sessões é outro passo.</summary>
+    /// <param name="authorize">E071-08-01: chamada SEMPRE, sob a trava de admissão do tenant (tomada primeiro, também ao desativar), antes de qualquer escrita; se lançar, nada é gravado.</param>
     /// <param name="admit">Se informada (reativar o vínculo de um usuário federado, que volta a ocupar vaga), é chamada DENTRO da transação e da trava de admissão do tenant; se lançar, nada é gravado.</param>
-    Task<bool> SetIdentityStatusAsync(TenantId tenantId, Guid connectionId, Guid identityId, ExternalIdentityStatus status, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task>? admit, CancellationToken cancellationToken);
+    Task<bool> SetIdentityStatusAsync(TenantId tenantId, Guid connectionId, Guid identityId, ExternalIdentityStatus status, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task>? admit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
     /// <summary>Cria, juntos ou nenhum, o usuário federado, a concessão e o vínculo. Devolve <c>false</c> se o vínculo já existe (corrida entre duas primeiras entradas): quem chama relê o existente.</summary>
     /// <param name="admit">A verificação de ingresso (habilitação e vaga), chamada DENTRO da transação e da trava de admissão do tenant; se lançar, nada é gravado e a exceção sobe.</param>
@@ -104,6 +113,12 @@ public interface IEmbeddedStore
 
     /// <summary>Revoga as sessões embutidas ATIVAS da conexão (de um usuário externo, se informado). Devolve quantas revogou.</summary>
     Task<int> RevokeEmbeddedSessionsAsync(TenantId tenantId, Guid connectionId, string? externalUserId, PendingAudit? audit, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// E071-08-01: a revogação ADMINISTRATIVA das sessões (decidida por um usuário com EmbedManage). A transação da marca toma a trava de admissão do tenant e chama <paramref name="authorize"/> antes de escrever; se negar, nada é gravado.
+    /// A revogação assinada pelo ERP e a limpeza posterior de operações já admitidas usam <see cref="RevokeEmbeddedSessionsAsync"/>, sem autoridade de usuário a reler.
+    /// </summary>
+    Task<int> RevokeEmbeddedSessionsAsAdminAsync(TenantId tenantId, Guid connectionId, string? externalUserId, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken);
 
     /// <summary>
     /// Consome o ticket de contexto (<paramref name="ticket"/>) e acrescenta o cliente em foco à sessão (ou renova a data dele), mantendo no máximo <see cref="SessionCustomerGrant.MaxPerSession"/>, na MESMA transação: se falha por

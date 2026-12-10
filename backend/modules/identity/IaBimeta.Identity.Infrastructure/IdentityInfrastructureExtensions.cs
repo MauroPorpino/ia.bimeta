@@ -26,6 +26,7 @@ public static class IdentityInfrastructureExtensions
         var opcoes = new IdentityOptions();
         configure?.Invoke(opcoes);
         opcoes.ValidateEmbedded();
+        opcoes.ValidateAssociationReference();
         services.AddSingleton(opcoes);
         services.AddSingleton<PasswordHasher>();
 
@@ -39,6 +40,7 @@ public static class IdentityInfrastructureExtensions
                 connectionString(provider),
                 npgsql => npgsql.MigrationsHistoryTable("__ef_migrations_history", IdentityDbContext.Schema)));
 
+        services.AddSingleton<IaBimeta.Audit.Contracts.IAuditReasonDisclosure, IaBimeta.Identity.Application.SensitiveReasonDisclosure>();
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IGrantRepository, GrantRepository>();
         services.AddScoped<ISessionRepository, SessionRepository>();
@@ -67,6 +69,8 @@ public static class IdentityInfrastructureExtensions
 
         services.AddScoped<IntegrationAdminService>();
         services.AddSingleton<IntegrationRateLimiter>();
+        services.AddSingleton<UserLookupRateLimiter>();
+        services.AddSingleton<AssociationReferenceProtector>();
         services.AddScoped<IntegrationRequestAuthenticator>();
         services.AddScoped<IaBimeta.Identity.Contracts.Integration.IIntegrationRequestAuthenticator, IntegrationRequestAuthenticatorPort>();
         services.AddScoped<EmbeddedTicketService>();

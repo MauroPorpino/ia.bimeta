@@ -31,11 +31,11 @@ internal sealed class EmbeddedEmMemoria : IEmbeddedStore
     /// <summary>Quando definida, a busca da chave lança esta exceção (prova que a porta de autenticação falha fechada).</summary>
     public Exception? FalharBuscaDeChaveCom { get; set; }
 
-    public Task AddConnectionAsync(IntegrationConnection connection, PendingAudit audit, CancellationToken cancellationToken)
+    public async Task AddConnectionAsync(IntegrationConnection connection, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
+        await authorize(cancellationToken); // E071-08-01: o store real toma a trava de admissão e chama o delegado antes de qualquer gravação
         Conexoes.Add(connection);
         AuditoriaPendente.Add(audit);
-        return Task.CompletedTask;
     }
 
     public Task<IntegrationConnection?> FindConnectionAsync(TenantId tenantId, Guid connectionId, bool forUpdate, CancellationToken cancellationToken) =>
@@ -44,21 +44,21 @@ internal sealed class EmbeddedEmMemoria : IEmbeddedStore
     public Task<IReadOnlyList<IntegrationConnection>> ListConnectionsAsync(TenantId tenantId, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<IntegrationConnection>>(Conexoes.Where(c => c.TenantId == tenantId).ToList());
 
-    public Task SaveConnectionStatusAsync(TenantId tenantId, Guid connectionId, PendingAudit audit, DateTimeOffset? revokeSessionsAt, CancellationToken cancellationToken)
+    public async Task SaveConnectionStatusAsync(TenantId tenantId, Guid connectionId, PendingAudit audit, DateTimeOffset? revokeSessionsAt, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
+        await authorize(cancellationToken);
         if (revokeSessionsAt is { } marca)
         {
             Conexoes.FirstOrDefault(c => c.TenantId == tenantId && c.Id == connectionId)?.MarkSessionsRevoked(marca);
         }
 
         AuditoriaPendente.Add(audit);
-        return Task.CompletedTask;
     }
 
-    public Task SaveChangesAsync(TenantId tenantId, PendingAudit audit, CancellationToken cancellationToken)
+    public async Task SaveChangesAsync(TenantId tenantId, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
+        await authorize(cancellationToken);
         AuditoriaPendente.Add(audit);
-        return Task.CompletedTask;
     }
 
     public Task<IntegrationKeyLookup?> FindKeyAsync(Guid keyId, CancellationToken cancellationToken)
@@ -76,12 +76,13 @@ internal sealed class EmbeddedEmMemoria : IEmbeddedStore
     public Task<IReadOnlyList<IntegrationKey>> ListKeysAsync(TenantId tenantId, Guid connectionId, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<IntegrationKey>>(Chaves.Where(k => k.TenantId == tenantId && k.ConnectionId == connectionId).ToList());
 
-    public Task<bool> TryAddKeyAsync(IntegrationKey key, DateTimeOffset? expireOthersAt, PendingAudit audit, DateTimeOffset now, CancellationToken cancellationToken)
+    public async Task<bool> TryAddKeyAsync(IntegrationKey key, DateTimeOffset? expireOthersAt, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
+        await authorize(cancellationToken); // E071-06-02: o store real toma a trava de admissão e chama o delegado antes de qualquer gravação
         var utilizaveis = Chaves.Where(k => k.TenantId == key.TenantId && k.ConnectionId == key.ConnectionId && k.IsUsableAt(now)).ToList();
         if (utilizaveis.Count >= IntegrationKey.MaxActivePerConnection)
         {
-            return Task.FromResult(false);
+            return false;
         }
 
         if (expireOthersAt is { } fim)
@@ -91,11 +92,12 @@ internal sealed class EmbeddedEmMemoria : IEmbeddedStore
 
         Chaves.Add(key);
         AuditoriaPendente.Add(audit);
-        return Task.FromResult(true);
+        return true;
     }
 
-    public Task<bool> RevokeKeyAsync(TenantId tenantId, Guid connectionId, Guid keyId, PendingAudit audit, DateTimeOffset now, CancellationToken cancellationToken)
+    public async Task<bool> RevokeKeyAsync(TenantId tenantId, Guid connectionId, Guid keyId, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
+        await authorize(cancellationToken);
         var chave = Chaves.FirstOrDefault(k => k.TenantId == tenantId && k.ConnectionId == connectionId && k.Id == keyId);
         var revogada = chave is not null && chave.Revoke(now);
         if (revogada)
@@ -109,7 +111,7 @@ internal sealed class EmbeddedEmMemoria : IEmbeddedStore
             AuditoriaPendente.Add(audit);
         }
 
-        return Task.FromResult(revogada);
+        return revogada;
     }
 
     public Task<bool> TryRecordNonceAsync(TenantId tenantId, Guid keyId, string nonce, DateTimeOffset expiresAt, CancellationToken cancellationToken)
@@ -132,20 +134,22 @@ internal sealed class EmbeddedEmMemoria : IEmbeddedStore
     public Task<ExternalIdentity?> FindIdentityByIdAsync(TenantId tenantId, Guid connectionId, Guid identityId, CancellationToken cancellationToken) =>
         Task.FromResult(Vinculos.FirstOrDefault(i => i.TenantId == tenantId && i.ConnectionId == connectionId && i.Id == identityId));
 
-    public Task<bool> TryAddIdentityAsync(ExternalIdentity identity, PendingAudit audit, CancellationToken cancellationToken)
+    public async Task<bool> TryAddIdentityAsync(ExternalIdentity identity, PendingAudit audit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
+        await authorize(cancellationToken);
         if (Vinculos.Any(i => i.TenantId == identity.TenantId && i.ConnectionId == identity.ConnectionId && (i.ExternalUserId == identity.ExternalUserId || i.UserId == identity.UserId)))
         {
-            return Task.FromResult(false);
+            return false;
         }
 
         Vinculos.Add(identity);
         AuditoriaPendente.Add(audit);
-        return Task.FromResult(true);
+        return true;
     }
 
-    public async Task<bool> SetIdentityStatusAsync(TenantId tenantId, Guid connectionId, Guid identityId, ExternalIdentityStatus status, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task>? admit, CancellationToken cancellationToken)
+    public async Task<bool> SetIdentityStatusAsync(TenantId tenantId, Guid connectionId, Guid identityId, ExternalIdentityStatus status, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task>? admit, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
     {
+        await authorize(cancellationToken);
         var vinculo = Vinculos.FirstOrDefault(i => i.TenantId == tenantId && i.ConnectionId == connectionId && i.Id == identityId);
         // Como o store: a verificação de vaga só roda se a transição AUMENTA o uso (usuário federado ativo, este vínculo desativado e nenhum outro vínculo ativo dele), decidida com o estado atual.
         if (admit is not null && vinculo is { IsActive: false })
@@ -264,6 +268,12 @@ internal sealed class EmbeddedEmMemoria : IEmbeddedStore
 
     public Task<Session?> FindSessionAsync(TenantId tenantId, Guid sessionId, CancellationToken cancellationToken) =>
         Task.FromResult(Sessoes.FirstOrDefault(s => s.TenantId == tenantId && s.Id == sessionId));
+
+    public async Task<int> RevokeEmbeddedSessionsAsAdminAsync(TenantId tenantId, Guid connectionId, string? externalUserId, PendingAudit audit, DateTimeOffset now, Func<CancellationToken, Task> authorize, CancellationToken cancellationToken)
+    {
+        await authorize(cancellationToken);
+        return await RevokeEmbeddedSessionsAsync(tenantId, connectionId, externalUserId, audit, now, cancellationToken);
+    }
 
     public Task<int> RevokeEmbeddedSessionsAsync(TenantId tenantId, Guid connectionId, string? externalUserId, PendingAudit? audit, DateTimeOffset now, CancellationToken cancellationToken)
     {

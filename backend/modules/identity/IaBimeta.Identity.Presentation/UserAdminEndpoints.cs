@@ -21,6 +21,18 @@ public static class UserAdminEndpoints
 
         usuarios.MapGet("/permission-catalog", () => Results.Ok(BuildCatalog()));
 
+        // 07.1 B3: o catálogo oficial de motivos predefinidos (autorização e fonte única no UserAdminService/SensitiveOperation; resposta sem cache compartilhado).
+        usuarios.MapGet("/sensitive-reasons", (UserAdminService servico, HttpContext http) =>
+        {
+            var catalogo = servico.GetSensitiveReasonCatalog();
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new SensitiveReasonCatalogResponse(catalogo
+                .Select(o => new SensitiveReasonOperationResponse(
+                    char.ToLowerInvariant(o.Kind.ToString()[0]) + o.Kind.ToString()[1..],
+                    o.Reasons.Select(r => new SensitiveReasonResponse(r.Code, r.Description)).ToList()))
+                .ToList()));
+        });
+
         usuarios.MapGet("/", async (string? search, string? role, Guid? organizationId, string? status, int? page, int? pageSize, UserAdminService servico, CancellationToken ct) =>
         {
             Role? papel = null;
@@ -143,12 +155,65 @@ public static class UserAdminEndpoints
                     return IdentityEndpoints.RoleInvalidoResult();
                 }
 
-                var admitido = await servico.AdmitAsync(organizationId, requisicao.Email, requisicao.DisplayName, papel, requisicao.PreferredLocale, ct);
+                if (!TryMapExtras(requisicao.StructureLinks, requisicao.PermissionOverrides, requisicao.Confirmed, out var extras))
+                {
+                    return Results.Problem(title: "Dados inválidos", detail: "Ajuste individual inválido: informe uma permissão e um efeito (Grant ou Deny) válidos.", statusCode: StatusCodes.Status400BadRequest);
+                }
+
+                var admitido = await servico.AdmitAsync(organizationId, requisicao.Email, requisicao.DisplayName, papel, requisicao.PreferredLocale, ct, extras);
                 http.Response.Headers.CacheControl = "no-store";
                 return Results.Created($"/users/{admitido.User.Id}", new AdmissionResponse(admitido.User, admitido.Token, admitido.ExpiresAt));
             });
 
+        // DE-E07-A04: localizar (e-mail completo, só para associar) e associar a pessoa existente. POST: o e-mail vai no corpo, nunca na URL nem em log de acesso.
+        var associacao = app.MapGroup("/organizations/{organizationId:guid}/users").AddEndpointFilter(IdentityEndpoints.TratarErrosDoIdentity);
+        associacao.MapPost("/lookup", async (Guid organizationId, LookupUserRequest requisicao, UserAdminService servico, HttpContext http, CancellationToken ct) =>
+        {
+            var achado = await servico.LookupForAssociationAsync(organizationId, requisicao?.Email, ct);
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new LookupUserResponse(achado.Outcome.ToString(), achado.DisplayName, achado.Reference));
+        });
+        associacao.MapPost("/associations", async (Guid organizationId, AssociateUserRequest requisicao, UserAdminService servico, HttpContext http, CancellationToken ct) =>
+        {
+            if (!Enum.TryParse<Role>(requisicao?.Role, ignoreCase: true, out var papel) || !Enum.IsDefined(papel))
+            {
+                return IdentityEndpoints.RoleInvalidoResult();
+            }
+
+            var motivo = SensitiveOperation.Require(requisicao!.Confirmed, requisicao.Reason, SensitiveKind.RoleChange, reasonRequired: true);
+            var vinculos = requisicao.StructureLinks?.Select(l => l is null ? null : new StructureLinkRequest(l.BusinessUnitId, l.DepartmentId)).ToList();
+            var associada = await servico.AssociateByReferenceAsync(organizationId, requisicao.Reference, papel, ct, new SensitiveAudit("identity.user.associate.confirmed", motivo), vinculos);
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new AssociationResponse(associada.UserId, associada.DisplayName));
+        });
+
         return app;
+    }
+
+    /// <summary>07.1 B2: traduz os campos opcionais do corpo. Omitido ou nulo vira "nenhum"; permissão ou efeito que não existem ou ajuste nulo viram falso (400). Elementos nulos de vínculos seguem ao serviço, que os recusa.</summary>
+    internal static bool TryMapExtras(IReadOnlyList<StructureLinkDto?>? vinculos, IReadOnlyList<AdmissionOverrideDto?>? ajustes, bool confirmed, out AdmissionExtras extras)
+    {
+        var links = vinculos?.Select(l => l is null ? null : new StructureLinkRequest(l.BusinessUnitId, l.DepartmentId)).ToList();
+        List<AdmissionOverrideRequest?>? overrides = null;
+        if (ajustes is not null)
+        {
+            overrides = new List<AdmissionOverrideRequest?>();
+            foreach (var ajuste in ajustes)
+            {
+                if (ajuste is null
+                    || !Enum.TryParse<Permission>(ajuste.Permission, ignoreCase: true, out var permissao) || !Enum.IsDefined(permissao)
+                    || !Enum.TryParse<OverrideEffect>(ajuste.Effect, ignoreCase: true, out var efeito) || !Enum.IsDefined(efeito))
+                {
+                    extras = new AdmissionExtras();
+                    return false;
+                }
+
+                overrides.Add(new AdmissionOverrideRequest(permissao, efeito, ajuste.Reason));
+            }
+        }
+
+        extras = new AdmissionExtras(links, overrides, confirmed);
+        return true;
     }
 
     private static PermissionCatalogResponse BuildCatalog()

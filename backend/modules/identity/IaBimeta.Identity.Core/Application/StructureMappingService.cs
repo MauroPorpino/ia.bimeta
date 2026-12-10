@@ -31,6 +31,7 @@ public sealed class StructureMappingService
     private readonly IRequestContextAccessor _context;
     private readonly TimeProvider _clock;
     private readonly IAuditWriter _audit;
+    private readonly UserAdminService _admin;
 
     public StructureMappingService(
         IStructureMappingStore mappings,
@@ -41,6 +42,7 @@ public sealed class StructureMappingService
         IRequestContextAccessor context,
         TimeProvider clock,
         IAuditWriter audit,
+        UserAdminService admin,
         IStructureOperationGate? gate = null)
     {
         _mappings = mappings;
@@ -52,6 +54,7 @@ public sealed class StructureMappingService
         _context = context;
         _clock = clock;
         _audit = audit;
+        _admin = admin;
     }
 
     public async Task<IReadOnlyList<StructureMappingView>> ListAsync(Guid connectionId, MappedStructureKind? kind, string? search, CancellationToken cancellationToken = default)
@@ -71,7 +74,7 @@ public sealed class StructureMappingService
 
         var (org, unidade, setor) = await ResolveTargetAsync(kind, organizationId, businessUnitId, departmentId, cancellationToken);
         var mapeamento = StructureMapping.Create(contexto.TenantId, connectionId, kind, codigo, org, unidade, setor, _clock.GetUtcNow(), contexto.Principal?.UserId);
-        await _mappings.AddAsync(mapeamento, cancellationToken);
+        await _mappings.AddAsync(mapeamento, AutorizarNaAdmissao(contexto, operacao, connectionId), cancellationToken);
         await _audit.WriteAsync(new AuditEntry(operacao, "structure_mapping", mapeamento.Id.ToString(), AuditOutcome.Success), cancellationToken);
         return StructureMappingView.From(mapeamento);
     }
@@ -86,7 +89,7 @@ public sealed class StructureMappingService
         var mapeamento = await _mappings.FindAsync(connectionId, mappingId, cancellationToken) ?? throw new IdentityResourceNotFoundException("Mapeamento");
 
         mapeamento.ChangeCode(externalCode ?? string.Empty, _clock.GetUtcNow());
-        await _mappings.SaveChangesAsync(cancellationToken);
+        await _mappings.SaveChangesAsync(contexto.TenantId, AutorizarNaAdmissao(contexto, operacao, connectionId), cancellationToken);
         await _audit.WriteAsync(new AuditEntry(operacao, "structure_mapping", mappingId.ToString(), AuditOutcome.Success), cancellationToken);
         return StructureMappingView.From(mapeamento);
     }
@@ -100,7 +103,7 @@ public sealed class StructureMappingService
 
         if (mapeamento.SetActive(active, _clock.GetUtcNow()))
         {
-            await _mappings.SaveChangesAsync(cancellationToken);
+            await _mappings.SaveChangesAsync(contexto.TenantId, AutorizarNaAdmissao(contexto, operacao, connectionId), cancellationToken);
             await _audit.WriteAsync(new AuditEntry(operacao, "structure_mapping", mappingId.ToString(), AuditOutcome.Success), cancellationToken);
         }
 
@@ -186,6 +189,17 @@ public sealed class StructureMappingService
 
     private async Task<IntegrationConnection> LoadConnectionAsync(TenantId tenantId, Guid connectionId, CancellationToken cancellationToken) =>
         await _embedded.FindConnectionAsync(tenantId, connectionId, forUpdate: false, cancellationToken) ?? throw new IdentityResourceNotFoundException("Conexão");
+
+    /// <summary>
+    /// E071-08-04: chamado pelo store SOB a trava de admissão do tenant, antes de qualquer escrita: relê a autoridade persistida do responsável (cruzada com a da requisição: a interseção) e exige EmbedManage de novo. A verificação de
+    /// cima é só recusa rápida; esta é a que vale (mesmo mecanismo do <c>IntegrationAdminService</c>). Se negar, a negação é auditada e nada é gravado.
+    /// </summary>
+    private Func<CancellationToken, Task> AutorizarNaAdmissao(RequestContext contexto, string operacao, Guid connectionId) =>
+        async ct =>
+        {
+            var atual = await _admin.RefreshAuthorityAsync(contexto, ct);
+            await AuditedAccess.RequireAsync(_audit, atual, Permission.EmbedManage, null, operacao, "integration_connection", connectionId.ToString(), ct);
+        };
 
     private async Task<RequestContext> RequireAdminAsync(string operation, Guid connectionId, CancellationToken cancellationToken)
     {

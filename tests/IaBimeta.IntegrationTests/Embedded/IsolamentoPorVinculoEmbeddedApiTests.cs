@@ -252,6 +252,7 @@ public sealed class IsolamentoPorVinculoEmbeddedApiTests(PostgresFixture banco)
         Assert.Equal(HttpStatusCode.NoContent, await e.Api.StatusAsync(e.TokenDoAdmin, HttpMethod.Delete, $"/users/{usuario}/structure-links/{vinculoA}"));
         Assert.Equal(new[] { itemA, itemB }.Order(), (await IdsAsync(e, token, "/contact-center/items?take=50")).Order());
         Assert.Equal(HttpStatusCode.OK, await e.Api.StatusAsync(token, HttpMethod.Get, $"/contact-center/items/{itemB}"));
+        _ = await EmbeddedTestSupport.EntregarTodaAuditoriaAsync(e.Api); // BL-60 (07.1 B1): o sucesso sai pela outbox, entregue pelo Worker
         Assert.Contains(await c.AuditoriaAsync("identity.structure-link.remove-last"), x => x.Outcome == IaBimeta.Audit.Contracts.AuditOutcome.Success);
     }
 }

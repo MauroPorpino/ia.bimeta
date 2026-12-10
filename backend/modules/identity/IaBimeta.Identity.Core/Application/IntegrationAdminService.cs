@@ -22,6 +22,7 @@ public sealed class IntegrationAdminService
     private readonly TimeProvider _clock;
     private readonly IAuditWriter _audit;
     private readonly UserAdmissionGuard _guard;
+    private readonly UserAdminService _admin;
 
     public IntegrationAdminService(
         IEmbeddedStore store,
@@ -32,8 +33,10 @@ public sealed class IntegrationAdminService
         IRequestContextAccessor context,
         TimeProvider clock,
         IAuditWriter audit,
-        UserAdmissionGuard guard)
+        UserAdmissionGuard guard,
+        UserAdminService admin)
     {
+        _admin = admin;
         _store = store;
         _auth = auth;
         _organizations = organizations;
@@ -55,7 +58,8 @@ public sealed class IntegrationAdminService
         }
 
         var conexao = IntegrationConnection.Create(contexto.TenantId, organizationId, name, mode, provisioning, allowedOrigins, allowStartConversation, _clock.GetUtcNow(), contexto.Principal?.UserId);
-        await _store.AddConnectionAsync(conexao, Pending(contexto, "identity.embed.connection.create", "integration_connection", conexao.Id.ToString()), cancellationToken);
+        // E071-08-01: a autoridade é relida SOB a trava de admissão do tenant, no ponto efetivo da escrita (a verificação de cima é só recusa rápida).
+        await _store.AddConnectionAsync(conexao, Pending(contexto, "identity.embed.connection.create", "integration_connection", conexao.Id.ToString()), AutorizarNaAdmissao(contexto, "identity.embed.connection.create", "organization", organizationId.ToString()), cancellationToken);
         return ConnectionView.From(conexao);
     }
 
@@ -77,7 +81,7 @@ public sealed class IntegrationAdminService
         var contexto = await RequireAdminAsync("identity.embed.connection.update", "integration_connection", connectionId.ToString(), cancellationToken);
         var conexao = await LoadAsync(contexto.TenantId, connectionId, forUpdate: true, cancellationToken);
         conexao.UpdateSettings(name, mode, provisioning, allowedOrigins, allowStartConversation, _clock.GetUtcNow());
-        await _store.SaveChangesAsync(contexto.TenantId, Pending(contexto, "identity.embed.connection.update", "integration_connection", conexao.Id.ToString()), cancellationToken);
+        await _store.SaveChangesAsync(contexto.TenantId, Pending(contexto, "identity.embed.connection.update", "integration_connection", conexao.Id.ToString()), AutorizarNaAdmissao(contexto, "identity.embed.connection.update", "integration_connection", connectionId.ToString()), cancellationToken);
         return ConnectionView.From(conexao);
     }
 
@@ -93,7 +97,7 @@ public sealed class IntegrationAdminService
         // O estado novo, a marca de revogação (só ao desativar) e a entrada de auditoria confirmam JUNTOS (a entrada é gravada mesmo sem mudança: a ação foi pedida e atendida). O que segue é só a limpeza física das
         // sessões e tickets, idempotente e repetível: a segurança já está na marca, que a reativação não desfaz.
         var marca = status == ConnectionStatus.Disabled ? agora : (DateTimeOffset?)null;
-        await _store.SaveConnectionStatusAsync(contexto.TenantId, connectionId, Pending(contexto, operacao, "integration_connection", conexao.Id.ToString()), marca, cancellationToken);
+        await _store.SaveConnectionStatusAsync(contexto.TenantId, connectionId, Pending(contexto, operacao, "integration_connection", conexao.Id.ToString()), marca, AutorizarNaAdmissao(contexto, operacao, "integration_connection", connectionId.ToString()), cancellationToken);
 
         if (status == ConnectionStatus.Disabled)
         {
@@ -126,7 +130,7 @@ public sealed class IntegrationAdminService
         var contexto = await RequireAdminAsync("identity.embed.key.revoke", "integration_connection", connectionId.ToString(), cancellationToken);
         _ = await LoadAsync(contexto.TenantId, connectionId, forUpdate: false, cancellationToken);
         if (!IntegrationKey.TryParsePublicId(keyId, out var id)
-            || !await _store.RevokeKeyAsync(contexto.TenantId, connectionId, id, Pending(contexto, "identity.embed.key.revoke", "integration_key", id.ToString("N")), _clock.GetUtcNow(), cancellationToken))
+            || !await _store.RevokeKeyAsync(contexto.TenantId, connectionId, id, Pending(contexto, "identity.embed.key.revoke", "integration_key", id.ToString("N")), _clock.GetUtcNow(), AutorizarNaAdmissao(contexto, "identity.embed.key.revoke", "integration_connection", connectionId.ToString()), cancellationToken))
         {
             throw new IdentityResourceNotFoundException("Chave");
         }
@@ -144,28 +148,40 @@ public sealed class IntegrationAdminService
         var conexao = await LoadAsync(contexto.TenantId, connectionId, forUpdate: false, cancellationToken);
 
         var externo = ExternalIdentity.NormalizeExternalUserId(externalUserId);
-        var usuario = await _auth.FindUserByIdAsync(contexto.TenantId, userId, cancellationToken) ?? throw new IdentityResourceNotFoundException("Usuário");
-        if (usuario.AuthMode == UserAuthMode.Federated)
+        // A elegibilidade do alvo é conferida aqui (recusa rápida) e RELIDA sob a trava de admissão, junto da autoridade (a desativação, a concessão e a federação do usuário também tomam essa trava): nenhum vínculo nasce de um alvo que deixou de ser elegível.
+        async Task ValidarAlvoAsync(CancellationToken ct)
         {
-            await DenyAsync("identity.embed.identity.map", userId, cancellationToken);
-            throw new ExternalIdentityTargetNotAllowedException("Usuário federado só é vinculado pela própria criação.");
+            var usuario = await _auth.FindUserByIdAsync(contexto.TenantId, userId, ct) ?? throw new IdentityResourceNotFoundException("Usuário");
+            if (usuario.AuthMode == UserAuthMode.Federated)
+            {
+                await DenyAsync("identity.embed.identity.map", userId, ct);
+                throw new ExternalIdentityTargetNotAllowedException("Usuário federado só é vinculado pela própria criação.");
+            }
+
+            if (usuario.Status != UserStatus.Active)
+            {
+                await DenyAsync("identity.embed.identity.map", userId, ct);
+                throw new ExternalIdentityTargetNotAllowedException("Só um usuário ativo pode ser vinculado.");
+            }
+
+            var concessoes = await _auth.ListGrantsAsync(contexto.TenantId, userId, ct);
+            if (!EmbeddedSessionPolicy.IsEligible(concessoes, conexao.OrganizationId, out var motivo))
+            {
+                await DenyAsync("identity.embed.identity.map", userId, ct);
+                throw new ExternalIdentityTargetNotAllowedException(motivo);
+            }
         }
 
-        if (usuario.Status != UserStatus.Active)
+        await ValidarAlvoAsync(cancellationToken);
+        var autorizar = AutorizarNaAdmissao(contexto, "identity.embed.identity.map", "integration_connection", connectionId.ToString());
+        async Task AutorizarEReverAlvoAsync(CancellationToken ct)
         {
-            await DenyAsync("identity.embed.identity.map", userId, cancellationToken);
-            throw new ExternalIdentityTargetNotAllowedException("Só um usuário ativo pode ser vinculado.");
-        }
-
-        var concessoes = await _auth.ListGrantsAsync(contexto.TenantId, userId, cancellationToken);
-        if (!EmbeddedSessionPolicy.IsEligible(concessoes, conexao.OrganizationId, out var motivo))
-        {
-            await DenyAsync("identity.embed.identity.map", userId, cancellationToken);
-            throw new ExternalIdentityTargetNotAllowedException(motivo);
+            await autorizar(ct);
+            await ValidarAlvoAsync(ct);
         }
 
         var vinculo = ExternalIdentity.Create(contexto.TenantId, connectionId, externo, userId, IdentitySource.Mapped, _clock.GetUtcNow(), contexto.Principal?.UserId);
-        if (!await _store.TryAddIdentityAsync(vinculo, Pending(contexto, "identity.embed.identity.map", "external_identity", vinculo.Id.ToString()), cancellationToken))
+        if (!await _store.TryAddIdentityAsync(vinculo, Pending(contexto, "identity.embed.identity.map", "external_identity", vinculo.Id.ToString()), AutorizarEReverAlvoAsync, cancellationToken))
         {
             throw new EmbeddedConflictException("Este usuário externo ou este usuário interno já tem vínculo nesta conexão.");
         }
@@ -194,7 +210,7 @@ public sealed class IntegrationAdminService
         // Reativar quem já foi admitido não é ingresso novo, então não exige o cadastro habilitado (só vaga).
         Func<CancellationToken, Task>? admitir = status == ExternalIdentityStatus.Active ? ct => _guard.RequireSeatForReactivationAsync(contexto.TenantId, agora, ct) : null;
 
-        await _store.SetIdentityStatusAsync(contexto.TenantId, connectionId, identityId, status, Pending(contexto, "identity.embed.identity.status", "external_identity", identityId.ToString()), agora, admitir, cancellationToken);
+        await _store.SetIdentityStatusAsync(contexto.TenantId, connectionId, identityId, status, Pending(contexto, "identity.embed.identity.status", "external_identity", identityId.ToString()), agora, admitir, AutorizarNaAdmissao(contexto, "identity.embed.identity.status", "integration_connection", connectionId.ToString()), cancellationToken);
         if (status == ExternalIdentityStatus.Disabled)
         {
             await _store.RevokeEmbeddedSessionsAsync(contexto.TenantId, connectionId, vinculo.ExternalUserId, null, agora, cancellationToken);
@@ -207,7 +223,7 @@ public sealed class IntegrationAdminService
         var contexto = await RequireAdminAsync("identity.embed.session.revoke", "integration_connection", connectionId.ToString(), cancellationToken);
         _ = await LoadAsync(contexto.TenantId, connectionId, forUpdate: false, cancellationToken);
         var externo = string.IsNullOrWhiteSpace(externalUserId) ? null : ExternalIdentity.NormalizeExternalUserId(externalUserId);
-        return await _store.RevokeEmbeddedSessionsAsync(contexto.TenantId, connectionId, externo, Pending(contexto, "identity.embed.session.revoke", "integration_connection", connectionId.ToString()), _clock.GetUtcNow(), cancellationToken);
+        return await _store.RevokeEmbeddedSessionsAsAdminAsync(contexto.TenantId, connectionId, externo, Pending(contexto, "identity.embed.session.revoke", "integration_connection", connectionId.ToString()), _clock.GetUtcNow(), AutorizarNaAdmissao(contexto, "identity.embed.session.revoke", "integration_connection", connectionId.ToString()), cancellationToken);
     }
 
     private async Task<CreatedKeyView> AddKeyAsync(Guid connectionId, bool rotate, TimeSpan? grace, CancellationToken cancellationToken)
@@ -238,13 +254,35 @@ public sealed class IntegrationAdminService
         var protegido = _protector.Protect(segredo, new IntegrationSecretBinding(contexto.TenantId, connectionId, id));
         var chave = IntegrationKey.Create(contexto.TenantId, connectionId, id, protegido.MasterKeyId, protegido.Ciphertext, agora, contexto.Principal?.UserId);
         // A chave, o vencimento programado das antigas e a entrada de auditoria confirmam na MESMA transação; o segredo só sai daqui depois do commit e a trilha nunca falha depois dele.
-        if (!await _store.TryAddKeyAsync(chave, fimDasAntigas, Pending(contexto, operacao, "integration_key", id.ToString("N")), agora, cancellationToken))
+        // E071-06-02: a chave é uma CREDENCIAL, então a autoridade é decidida no ponto efetivo da admissão: o store toma a trava de admissão do tenant (a mesma de toda alteração de autoridade) ANTES da trava da conexão e, sob ela,
+        // chama este delegado, que relê a autoridade persistida do responsável (cruzada com a da requisição: a interseção) e exige EmbedManage de novo. A verificação de cima fica como recusa rápida; esta é a que vale. Se negar, nada é gravado.
+        // Uma retirada de EmbedManage que confirmou antes desta admissão impede a emissão; a que vier depois espera esta transação (a chave admitida vale; chaves já emitidas não são revogadas por isto).
+        Task Autorizar(CancellationToken ct) => AuthorizeKeyIssueAsync(contexto, operacao, connectionId, ct);
+        if (!await _store.TryAddKeyAsync(chave, fimDasAntigas, Pending(contexto, operacao, "integration_key", id.ToString("N")), agora, Autorizar, cancellationToken))
         {
             throw new EmbeddedConflictException($"A conexão já tem {IntegrationKey.MaxActivePerConnection} chaves ativas: revogue uma antes.");
         }
 
         return new CreatedKeyView(chave.PublicId, segredo, agora, fimDasAntigas);
     }
+
+    /// <summary>Chamado pelo store SOB a trava de admissão do tenant: relê a autoridade persistida de quem emite (usuário ausente ou inativo, ou sem EmbedManage agora, é negado e a negação é auditada).</summary>
+    private Task AuthorizeKeyIssueAsync(RequestContext contexto, string operacao, Guid connectionId, CancellationToken cancellationToken) =>
+        AuthorizeAdminWriteAsync(contexto, operacao, "integration_connection", connectionId.ToString(), cancellationToken);
+
+    /// <summary>
+    /// E071-08-01: o delegado de autorização de TODA escrita administrativa do Embedded. É chamado pelo store SOB a trava de admissão do tenant (a mesma de toda alteração de autoridade), ANTES de tocar qualquer recurso (ordem:
+    /// admissão do tenant, depois o recurso), na mesma transação da escrita: relê a autoridade persistida do responsável, cruza com a da requisição (a interseção) e exige EmbedManage de novo. A verificação feita antes de esperar as travas
+    /// ficou só como recusa rápida; esta é a que vale. Usuário ausente ou inativo, ou sem EmbedManage agora, é negado e a negação é auditada; nada é gravado.
+    /// </summary>
+    private async Task AuthorizeAdminWriteAsync(RequestContext contexto, string operacao, string resourceType, string? resourceId, CancellationToken cancellationToken)
+    {
+        var atual = await _admin.RefreshAuthorityAsync(contexto, cancellationToken);
+        await AuditedAccess.RequireAsync(_audit, atual, Permission.EmbedManage, null, operacao, resourceType, resourceId, cancellationToken);
+    }
+
+    private Func<CancellationToken, Task> AutorizarNaAdmissao(RequestContext contexto, string operacao, string resourceType, string? resourceId) =>
+        ct => AuthorizeAdminWriteAsync(contexto, operacao, resourceType, resourceId, ct);
 
     private async Task<IntegrationConnection> LoadAsync(TenantId tenantId, Guid connectionId, bool forUpdate, CancellationToken cancellationToken) =>
         await _store.FindConnectionAsync(tenantId, connectionId, forUpdate, cancellationToken) ?? throw new IdentityResourceNotFoundException("Conexão");

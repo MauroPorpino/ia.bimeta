@@ -88,10 +88,12 @@ public class UserServiceTests
         Assert.Equal(organizacao, concessao.OrganizationId);
         Assert.Equal(Role.Manager, concessao.Role);
         Assert.NotNull(concessao.GrantedByUserId);
-        var evento = Assert.Single(c.Auditoria.Eventos);
-        Assert.Equal("identity.user.create", evento.Entrada.Operation);
-        Assert.Equal(AuditOutcome.Success, evento.Entrada.Outcome);
-        Assert.DoesNotContain(Senhas.Valida, evento.Entrada.ResourceId ?? string.Empty);
+        // BL-60: o evento de sucesso vai à outbox (mesma transação), não à trilha direta.
+        Assert.Empty(c.Auditoria.Eventos);
+        var evento = Assert.Single(c.Dados.EntradasPendentes);
+        Assert.Equal("identity.user.create", evento.Operation);
+        Assert.Equal(AuditOutcome.Success, evento.Outcome);
+        Assert.DoesNotContain(Senhas.Valida, evento.ResourceId ?? string.Empty);
     }
 
     [Theory]
@@ -173,7 +175,7 @@ public class UserServiceTests
 
         var concessao = Assert.Single(c.ConcessoesSemAtores);
         Assert.Equal(Role.Manager, concessao.Role);
-        Assert.Equal(2, c.Auditoria.Entradas.Count(e => e.Operation == "identity.grant.set" && e.Outcome == AuditOutcome.Success));
+        Assert.Equal(2, c.Dados.EntradasPendentes.Count(e => e.Operation == "identity.grant.set" && e.Outcome == AuditOutcome.Success));
     }
 
     [Fact]
@@ -223,7 +225,7 @@ public class UserServiceTests
         await c.Servico.RevokeRoleAsync(organizacao, usuario.Id);
 
         Assert.Empty(c.ConcessoesSemAtores);
-        Assert.Contains(c.Auditoria.Entradas, e => e.Operation == "identity.grant.revoke" && e.Outcome == AuditOutcome.Success);
+        Assert.Contains(c.Dados.EntradasPendentes, e => e.Operation == "identity.grant.revoke" && e.Outcome == AuditOutcome.Success);
     }
 
     [Fact]

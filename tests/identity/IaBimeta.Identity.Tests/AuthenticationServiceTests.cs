@@ -516,4 +516,114 @@ public class AuthenticationServiceTests
         public Task<TenantInfo?> FindByIdAsync(TenantId tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult<TenantInfo?>(new TenantInfo(_tenantId, "lab-c", "Lab C", TenantStatus.Suspended));
     }
+
+    // E071-08-03: a sessão só nasce se a credencial validada continua vigente sob a trava
+
+    [Fact]
+    public async Task Login_cuja_credencial_foi_substituida_depois_da_validacao_nao_cria_sessao_e_revalida()
+    {
+        var c = new Cenario();
+        var usuario = c.NovoUsuario();
+        var redefinido = c.Hasher.Hash(Senhas.Outra);
+        c.Dados.AntesDeEfetivar = () => usuario.ReplacePasswordHash(redefinido);
+
+        await Assert.ThrowsAsync<InvalidCredentialsException>(() => c.Autenticacao.LoginAsync("lab-a", "ana@exemplo.com", Senhas.Valida));
+
+        Assert.Empty(c.Dados.Sessoes);
+        Assert.Equal(redefinido, usuario.PasswordHash);
+    }
+
+    [Fact]
+    public async Task Login_cujo_hash_foi_regravado_por_outro_login_revalida_e_entra_sem_desfazer_o_hash_novo()
+    {
+        var c = new Cenario();
+        var antigo = new PasswordHasher(new IdentityOptions { PasswordHashIterations = 10_000 }).Hash(Senhas.Valida);
+        c.Opcoes.PasswordHashIterations = 20_000;
+        var hasherAtual = new PasswordHasher(c.Opcoes);
+        var usuario = c.NovoUsuario(hash: antigo);
+        var servico = new AuthenticationService(c.Tenants, c.Dados, c.Dados, hasherAtual, c.Opcoes, c.Relogio, c.Auditoria, c.Holder);
+        var deOutroLogin = hasherAtual.Hash(Senhas.Valida);
+        c.Dados.AntesDeEfetivar = () => usuario.ReplacePasswordHash(deOutroLogin);
+
+        var resultado = await servico.LoginAsync("lab-a", "ana@exemplo.com", Senhas.Valida);
+
+        Assert.NotNull(resultado.Token);
+        Assert.Single(c.Dados.Sessoes);
+        Assert.Equal(deOutroLogin, usuario.PasswordHash);
+    }
+
+    [Fact]
+    public async Task Rehash_so_regrava_se_o_hash_armazenado_ainda_e_o_validado()
+    {
+        var c = new Cenario();
+        var usuario = c.NovoUsuario();
+        var validado = usuario.PasswordHash;
+        var substituido = c.Hasher.Hash(Senhas.Outra);
+        usuario.ReplacePasswordHash(substituido);
+
+        Assert.False(await c.Dados.UpdatePasswordHashAsync(c.Tenant.TenantId, usuario.Id, validado, c.Hasher.Hash(Senhas.Valida), default));
+
+        Assert.Equal(substituido, usuario.PasswordHash);
+    }
+
+    // E071-08-03 (revisão): esgotamento das revalidações, desativação concorrente e usuário federado
+
+    [Fact]
+    public async Task Login_com_contencao_persistente_esgota_as_tres_validacoes_sem_contar_falha_de_senha_e_registra_a_negacao()
+    {
+        var c = new Cenario();
+        var usuario = c.NovoUsuario();
+        c.Dados.AoEfetivar = _ => usuario.ReplacePasswordHash(c.Hasher.Hash(Senhas.Valida)); // TODA tentativa: o hash muda de novo, a senha continua conferindo
+
+        await Assert.ThrowsAsync<InvalidCredentialsException>(() => c.Autenticacao.LoginAsync("lab-a", "ana@exemplo.com", Senhas.Valida));
+
+        Assert.Equal(3, c.Dados.Efetivacoes);
+        Assert.Empty(c.Dados.Sessoes);
+        Assert.Empty(c.Dados.Contagens); // a senha conferia: nenhuma falha de senha foi contada
+        Assert.Equal(1, c.Auditoria.Entradas.Count(e => e.Operation == "identity.login" && e.Outcome == AuditOutcome.Denied));
+        Assert.DoesNotContain(c.Auditoria.Entradas, e => e.Outcome == AuditOutcome.Success);
+    }
+
+    [Fact]
+    public async Task Login_cuja_revalidacao_reprova_conta_exatamente_uma_falha()
+    {
+        var c = new Cenario();
+        var usuario = c.NovoUsuario();
+        c.Dados.AoEfetivar = n => { if (n == 1) { usuario.ReplacePasswordHash(c.Hasher.Hash(Senhas.Outra)); } }; // a redefinição troca a senha entre a validação e a gravação
+
+        await Assert.ThrowsAsync<InvalidCredentialsException>(() => c.Autenticacao.LoginAsync("lab-a", "ana@exemplo.com", Senhas.Valida));
+
+        Assert.Equal(1, c.Dados.Efetivacoes); // a revalidação reprovou: nenhuma segunda gravação
+        Assert.Empty(c.Dados.Sessoes);
+        Assert.Equal(1, c.Dados.Contagens[(c.Tenant.TenantId, "ana@exemplo.com")].FailedCount);
+    }
+
+    [Fact]
+    public async Task Login_de_usuario_desativado_entre_a_validacao_e_a_gravacao_nao_conta_falha_e_registra_a_negacao()
+    {
+        var c = new Cenario();
+        var usuario = c.NovoUsuario();
+        c.Dados.AntesDeEfetivar = () => usuario.Deactivate(c.Relogio.GetUtcNow());
+
+        await Assert.ThrowsAsync<InvalidCredentialsException>(() => c.Autenticacao.LoginAsync("lab-a", "ana@exemplo.com", Senhas.Valida));
+
+        Assert.Empty(c.Dados.Sessoes);
+        Assert.Empty(c.Dados.Contagens);
+        Assert.Equal(1, c.Auditoria.Entradas.Count(e => e.Operation == "identity.login" && e.Outcome == AuditOutcome.Denied));
+    }
+
+    [Fact]
+    public async Task Login_por_senha_de_usuario_federado_e_recusado_antes_de_qualquer_gravacao_de_sessao()
+    {
+        var c = new Cenario();
+        var federado = User.CreateFederated(c.Tenant.TenantId, "Externo", c.Relogio.GetUtcNow());
+        federado.ReplacePasswordHash(c.Hasher.Hash(Senhas.Valida)); // nem que alguém grave um hash utilizável para ele
+        c.Dados.Usuarios.Add(federado);
+
+        await Assert.ThrowsAsync<InvalidCredentialsException>(() => c.Autenticacao.LoginAsync("lab-a", federado.Email, Senhas.Valida));
+
+        Assert.Equal(0, c.Dados.ChamadasAddSession); // a gravação de sessão nunca é tentada, e a validação de senha não é a porta de entrada dos federados
+        Assert.Empty(c.Dados.Sessoes);
+        Assert.Equal(1, c.Dados.Contagens[(c.Tenant.TenantId, federado.Email)].FailedCount);
+    }
 }

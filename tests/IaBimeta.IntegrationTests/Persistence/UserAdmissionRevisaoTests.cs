@@ -184,7 +184,7 @@ public sealed class UserAdmissionRevisaoTests(PostgresFixture banco)
         await using (var escopo = banco.NovoEscopo())
         {
             var antiga = Session.Create(c.Tenant.TenantId, ana.Id, hash, DateTimeOffset.UtcNow.AddMinutes(-5), TimeSpan.FromHours(8));
-            await escopo.ServiceProvider.GetRequiredService<IAuthenticationStore>().AddSessionAsync(antiga, default);
+            await escopo.ServiceProvider.GetRequiredService<IAuthenticationStore>().AddSessionAsync(antiga, null, default);
         }
 
         await using var verifica = banco.NovoEscopo();

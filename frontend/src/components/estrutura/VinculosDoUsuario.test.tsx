@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '../../api/client';
 import type { CurrentUser, StructureLink, UserDetail } from '../../api/types';
 import { ADMINISTRADOR, chamadasDe, criarFetch, json, problema } from '../../test/helpers';
+import { ROTA_DO_CATALOGO_DE_MOTIVOS } from '../../test/catalogo-de-motivos';
+import { ProvedorDeMotivos } from '../MotivosOficiais';
 import { VinculosDoUsuario } from './VinculosDoUsuario';
 
 const ORG = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -39,10 +41,16 @@ function renderizar(me: CurrentUser, vinculos: StructureLink[], extras: Paramete
       { id: SET, organizationId: ORG, businessUnitId: UNI, name: 'Caixa', coverage: 'Own', isActive: true, isOperational: true },
       { id: SET_DIRETO, organizationId: ORG, businessUnitId: null, name: 'Financeiro', coverage: 'Own', isActive: true, isOperational: true },
     ]),
+    ...ROTA_DO_CATALOGO_DE_MOTIVOS,
     ...extras,
   });
   vi.stubGlobal('fetch', f);
-  render(<VinculosDoUsuario api={createApi()} me={me} usuario={alvo} organizacoes={[{ id: ORG, name: 'Matriz' }]} />);
+  const api = createApi();
+  render(
+    <ProvedorDeMotivos api={api}>
+      <VinculosDoUsuario api={api} me={me} usuario={alvo} organizacoes={[{ id: ORG, name: 'Matriz' }]} />
+    </ProvedorDeMotivos>,
+  );
   return f;
 }
 
@@ -121,6 +129,19 @@ describe('Unidades e setores do usuário', () => {
     expect(consulta.get('confirmed')).toBe('true');
     expect(consulta.get('reason')).toBe('reorganizacao');
     expect(await screen.findByText('Vínculo removido.')).toBeTruthy();
+  });
+
+  it('catálogo de motivos indisponível: remover o ÚLTIMO vínculo (amplia o acesso) fica bloqueado e nada é enviado', async () => {
+    const f = renderizar(eu(['UserManage']), [vinculo()], { 'GET /users/sensitive-reasons': problema(403, 'Forbidden'), [`DELETE /users/${ALVO}/structure-links/l1`]: new Response(null, { status: 204 }) });
+
+    await userEvent.click(await screen.findByRole('button', { name: /Remover vínculo unidade Loja Centro em Matriz/ }));
+    const dialogo = await screen.findByRole('dialog');
+    expect((await within(dialogo).findByRole('alert')).textContent).toMatch(/lista oficial de motivos/);
+    await userEvent.click(within(dialogo).getByRole('checkbox', { name: 'Confirmo esta operação.' }));
+    const confirmar = within(dialogo).getByRole('button', { name: 'Remover vínculo' }) as HTMLButtonElement;
+
+    expect(confirmar.disabled).toBe(true);
+    expect(chamadasDe(f, `DELETE /users/${ALVO}/structure-links/l1`)).toHaveLength(0);
   });
 
   it('o erro do servidor (usuário sem perfil na organização) aparece sem perder a lista', async () => {

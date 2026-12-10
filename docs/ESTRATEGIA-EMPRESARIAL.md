@@ -44,11 +44,13 @@ Fonte: ADR 0044 §8 e [ROADMAP-ETAPAS.md](architecture/ROADMAP-ETAPAS.md) ("Iten
 
 **Aprovado e implementado (ADR 0042, Etapa 01; DE-E01):** o licenciamento é **centralizado no tenant**; **uma licença por pessoa por tenant**, independentemente do número de vínculos com organizações, unidades e setores (DE-E06-005); há **limite de usuários** e **habilitação de cadastro** definidos **só pela plataforma BImeta**; usuário `Active` e `Pending` com primeiro acesso vivo ocupam vaga; não há limite contratual de organizações, unidades ou setores nesta fase (DE-E06-002). **Complemento de 30/11/2026 (DE-E06-017, para a Etapa 07):** quando administradores locais passarem a cadastrar usuários na própria abrangência, o licenciamento **continua centralizado no tenant** e os limites comerciais contratados **não podem ser alterados localmente**.
 
-**Pendente de recuperação (informação parcial):** o responsável informou, em 30/11/2026, que existe uma decisão (numerada **14** entre as da Etapa 07) sobre **licenciamento progressivo cumulativo por faixas de quantidade de usuários**. **Nenhum conteúdo dela foi localizado** em documento, memória ou histórico do Claude Code: não se sabem faixas, valores, limites, unidade de cobrança nem regras de transição. O que está implementado hoje é **um único limite por tenant** (`max_users`), e **isso não equivale a essa decisão**. Ver [HISTORICO-DECISOES.md](HISTORICO-DECISOES.md) e [REGRAS-DE-NEGOCIO.md](REGRAS-DE-NEGOCIO.md) §10.
+**Atualização de 06/12/2026:** o mecanismo comercial do licenciamento (faixas progressivas cumulativas, tabelas versionadas, ampliação, redução programada, experimentação, cancelamento, "Meu licenciamento") foi registrado em DE-E07-014.1 a 014.17 ([ETAPA-07-USUARIOS-LICENCIAMENTO-ATENDIMENTO.md](operations/ETAPA-07-USUARIOS-LICENCIAMENTO-ATENDIMENTO.md) §4); **valores, faixas e planos reais não foram aprovados** (exemplos são ilustrativos) e a execução financeira fica na Etapa 12. O texto abaixo é o registro anterior, preservado.
+
+**Pendente de recuperação (informação parcial, registro de 30/11/2026):** o responsável informou, em 30/11/2026, que existe uma decisão (numerada **14** entre as da Etapa 07) sobre **licenciamento progressivo cumulativo por faixas de quantidade de usuários**. **Nenhum conteúdo dela foi localizado** em documento, memória ou histórico do Claude Code: não se sabem faixas, valores, limites, unidade de cobrança nem regras de transição. O que está implementado hoje é **um único limite por tenant** (`max_users`), e **isso não equivale a essa decisão**. Ver [HISTORICO-DECISOES.md](HISTORICO-DECISOES.md) e [REGRAS-DE-NEGOCIO.md](REGRAS-DE-NEGOCIO.md) §10.
 
 ## 8. Modelo de comercialização
 
-**Pendente** (não localizado): planos, preços, faixas, condições de contratação, ciclo de cobrança, canais de venda, política de testes. Nada foi inventado.
+**Atualização de 06/12/2026:** o mecanismo (tabelas configuráveis pela BImeta, experimentação sem plano gratuito permanente, ampliação e cancelamento) está em DE-E07-014.x; os itens abaixo seguem **pendentes quanto aos valores e à política comercial reais**. **Pendente** (não localizado): planos, preços, faixas, condições de contratação, ciclo de cobrança, canais de venda, política de testes. Nada foi inventado.
 
 ## 9. Consumo de inteligência artificial
 
@@ -69,8 +71,8 @@ Aprovada como princípio: uma instalação serve muitos tenants; cada tenant cre
 |---|---|---|
 | EST-P1 | Posicionamento e diferenciais comerciais | Redação ratificada pelo responsável |
 | EST-P2 | Público-alvo e priorização | Segmentação e prioridade de mercado |
-| EST-P3 | Licenciamento progressivo por faixas (DE-E07-014) | Todo o conteúdo: faixas, valores, regras |
-| EST-P4 | Modelo de comercialização | Planos, preços, cobrança, contratação |
+| EST-P3 | Licenciamento progressivo por faixas (DE-E07-014) | **Mecanismo registrado em 06/12/2026 (014.1 a 014.17); faltam faixas, valores e regras reais (PI-06).** Anterior: Todo o conteúdo: faixas, valores, regras |
+| EST-P4 | Modelo de comercialização | Planos, preços, cobrança, contratação | **(06/12/2026: mecanismos de contratação definidos; planos, preços e política seguem pendentes)**
 | EST-P5 | Consumo de IA e gestão financeira | Regras comerciais e financeiras da Etapa 12 |
 | EST-P6 | Estratégia de lançamento comercial | Ordem de entrada em mercado, parceiros |
 
@@ -86,3 +88,7 @@ Princípio: **simples por padrão, avançado quando necessário.** Requisitos ap
 - preservação da segurança, do isolamento e das autorizações efetivas.
 
 **Encaminhamento:** a simplificação da configuração de **usuários** será discutida e detalhada na **Etapa 07**, reaproveitando prioritariamente a arquitetura da Etapa 06 (perfis, permissões híbridas, vínculos restritivos, estrutura opcional). O princípio também orienta as configurações futuras de **agentes de IA, filas, canais, fluxos e integrações**. Nada foi implementado nesta data. As decisões empresariais que a Etapa 07 ainda precisa tomar estão em [RESUMO-DE-CONTINUIDADE.md](RESUMO-DE-CONTINUIDADE.md).
+
+## 14. Gestão comercial do licenciamento antecipada para a Etapa 07 (decisão registrada em 06/12/2026; NÃO implementada)
+
+A gestão comercial completa do licenciamento (tabelas, contratos, condições, ampliação, redução, experimentação, cancelamento, histórico, "Meu licenciamento" e permissões comerciais da BImeta) passa a ser da **Etapa 07**; **faturamento, cobrança, pagamentos, conciliação, inadimplência, consumo e limites de IA e apuração financeira definitiva permanecem na Etapa 12**. Fonte única do detalhe: [ETAPA-07-USUARIOS-LICENCIAMENTO-ATENDIMENTO.md](operations/ETAPA-07-USUARIOS-LICENCIAMENTO-ATENDIMENTO.md) §4. **Nenhuma tabela, valor ou prazo comercial foi aprovado**; os exemplos do documento da etapa são ilustrativos. Nada foi implementado. **Revisão 3 (06/12/2026):** aprovada a **alternativa A** (domínio comercial dentro do Identity; DE-E07-G01), a **redução programada bloqueada** se a ocupação superar o novo limite (G05) e o **bloqueio comercial preventivo** (G06); o financeiro continua na Etapa 12. Detalhe: ETAPA-07 §20.

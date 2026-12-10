@@ -96,6 +96,7 @@ public sealed class DevelopmentSeedTests(PostgresFixture banco)
         await using var api = await ApiServer.StartAsync("Development", ConfiguracaoDoSeed(slug, email, SenhaSintetica));
         var token = await api.LoginAsync(new UsuarioCriado(Guid.Empty, email, SenhaSintetica, slug));
 
+        await IaBimeta.IntegrationTests.Embedded.EmbeddedTestSupport.EntregarTodaAuditoriaAsync(api); // BL-60 (07.1 B1): o evento de sucesso do seed sai pela outbox, entregue pelo Worker
         using var resposta = await api.EnviarAsync(token, HttpMethod.Get, "/audit-events?take=200");
         var texto = await resposta.Content.ReadAsStringAsync();
 

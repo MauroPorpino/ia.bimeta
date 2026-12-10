@@ -215,7 +215,7 @@ public sealed class IdentityIsolationTests(PostgresFixture banco)
         var (_, hash) = SessionTokens.Generate();
         var sessaoDeA = Session.Create(a.Tenant.TenantId, a.Admin.Id, hash, DateTimeOffset.UtcNow, TimeSpan.FromHours(1));
 
-        await Assert.ThrowsAsync<CrossTenantAccessException>(() => loja.AddSessionAsync(sessaoDeA, default));
+        await Assert.ThrowsAsync<CrossTenantAccessException>(() => loja.AddSessionAsync(sessaoDeA, null, default));
     }
 
     [Fact]

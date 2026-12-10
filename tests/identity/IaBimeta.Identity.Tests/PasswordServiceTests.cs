@@ -79,8 +79,11 @@ public class PasswordServiceTests
         Assert.True(atual.IsActiveAt(c.Relogio.GetUtcNow())); // a sessão em uso continua
         Assert.False(outra.IsActiveAt(c.Relogio.GetUtcNow())); // as outras sessões do usuário caem
         Assert.True(deOutraPessoa.IsActiveAt(c.Relogio.GetUtcNow())); // e só as dele
-        Assert.Contains(c.Auditoria.Entradas, e => e.Operation == "identity.password.change" && e.Outcome == AuditOutcome.Success);
-        Assert.All(c.Auditoria.Entradas, e => Assert.DoesNotContain(Senhas.Outra, e.ResourceId ?? string.Empty));
+        // E071-06-04: o evento de sucesso (e o das outras sessões revogadas) está na outbox, não na trilha direta; nenhum dos dois contém a senha.
+        Assert.Contains(c.Dados.Pendentes, p => p.Operation == "identity.password.change" && p.Outcome == AuditOutcome.Success && p.ActorUserId == ana.Id);
+        Assert.Contains(c.Dados.Pendentes, p => p.Operation == "identity.session.revoke-others" && p.Outcome == AuditOutcome.Success);
+        Assert.DoesNotContain(c.Auditoria.Entradas, e => e.Operation == "identity.password.change" && e.Outcome == AuditOutcome.Success);
+        Assert.All(c.Dados.Pendentes, p => Assert.DoesNotContain(Senhas.Outra, p.ResourceId ?? string.Empty));
     }
 
     [Fact]
@@ -149,7 +152,7 @@ public class PasswordServiceTests
         Assert.Equal(admin.Id, guardado.IssuedByUserId);
         Assert.True(ResetTokens.TryHash(emitido.Token, out var hash));
         Assert.Equal(hash, guardado.TokenHash); // só o hash; o token em claro não está em lugar nenhum do armazém
-        var entrada = Assert.Single(c.Auditoria.Entradas, e => e.Operation == "identity.password.reset.issue" && e.Outcome == AuditOutcome.Success);
+        var entrada = Assert.Single(c.Dados.EntradasPendentes, e => e.Operation == "identity.password.reset.issue" && e.Outcome == AuditOutcome.Success);
         Assert.DoesNotContain(emitido.Token, entrada.ResourceId ?? string.Empty);
     }
 
@@ -251,7 +254,9 @@ public class PasswordServiceTests
         Assert.False(s1.IsActiveAt(c.Relogio.GetUtcNow()));
         Assert.False(s2.IsActiveAt(c.Relogio.GetUtcNow()));
         await Assert.ThrowsAsync<InvalidPasswordResetException>(() => c.Servico.RedeemResetAsync("lab-a", "ana@exemplo.com", emitido.Token, "Mais-Uma-Senha-789!"));
-        Assert.Contains(c.Auditoria.Eventos, e => e.AntesDoContexto && e.Entrada.Operation == "identity.password.reset.redeem" && e.Entrada.Outcome == AuditOutcome.Success && e.Ator == ana.Id);
+        // E071-06-04: o evento de sucesso do resgate está na outbox (ator o próprio usuário, origem de autenticação), não na escrita direta.
+        Assert.Contains(c.Dados.Pendentes, p => p.Operation == "identity.password.reset.redeem" && p.Outcome == AuditOutcome.Success && p.ActorUserId == ana.Id && p.ActorOrigin == PendingAudit.AuthenticationOrigin);
+        Assert.DoesNotContain(c.Auditoria.Eventos, e => e.Entrada.Operation == "identity.password.reset.redeem" && e.Entrada.Outcome == AuditOutcome.Success);
     }
 
     [Fact]
@@ -267,6 +272,42 @@ public class PasswordServiceTests
 
         await Assert.ThrowsAsync<InvalidPasswordResetException>(() => c.Servico.RedeemResetAsync("lab-a", "ana@exemplo.com", emitido.Token, Senhas.Outra));
         Assert.NotEqual(PasswordVerification.Failed, c.Hasher.Verify(Senhas.Valida, ana.PasswordHash));
+    }
+
+    [Fact]
+    public async Task Token_errado_ou_usuario_inexistente_nunca_calcula_o_hash_da_senha_e_a_recusa_nao_revela_a_existencia()
+    {
+        // E071-06-04 (revisão): o PBKDF2 só roda DEPOIS de o token ser consumido. Antes da correção o hash era avaliado antes do consumo: usuário existente com token errado pagava o custo e o inexistente não (oráculo de tempo, e CPU para anônimo).
+        var c = new Cenario();
+        var admin = c.NovoUsuario("admin@exemplo.com", papel: Role.OrganizationAdmin);
+        var ana = c.NovoUsuario();
+        c.ComoSessao(admin, c.NovaSessao(admin));
+        var emitido = await c.Servico.IssueResetAsync(c.Organizacao, ana.Id);
+        c.Holder.Set(new RequestContext(c.Tenant.TenantId, "anonimo"));
+
+        // Com o custo de produção, UM hash leva um tempo medido aqui; as recusas têm de custar uma fração disso.
+        c.Opcoes.PasswordHashIterations = IdentityOptions.DefaultPasswordHashIterations;
+        var relogio = System.Diagnostics.Stopwatch.StartNew();
+        _ = c.Hasher.Hash("medida-do-custo-123!");
+        var umHash = relogio.Elapsed;
+
+        var recusas = new (string Email, string Token)[]
+        {
+            ("ana@exemplo.com", "ibr_" + new string('A', 43)), // usuário existente, token no formato mas errado
+            ("ninguem@exemplo.com", emitido.Token), // usuário inexistente
+        };
+        foreach (var (email, token) in recusas)
+        {
+            relogio.Restart();
+            await Assert.ThrowsAsync<InvalidPasswordResetException>(() => c.Servico.RedeemResetAsync("lab-a", email, token, Senhas.Outra));
+            Assert.True(relogio.Elapsed < umHash / 2, $"a recusa de '{email}' custou {relogio.Elapsed.TotalMilliseconds:0} ms; um hash custa {umHash.TotalMilliseconds:0} ms (o PBKDF2 rodou antes do consumo do token)");
+        }
+
+        Assert.Equal(0, c.Dados.HashesCalculados);
+
+        // O resgate válido calcula UM hash.
+        await c.Servico.RedeemResetAsync("lab-a", "ana@exemplo.com", emitido.Token, Senhas.Outra);
+        Assert.Equal(1, c.Dados.HashesCalculados);
     }
 
     [Fact]
@@ -396,7 +437,7 @@ public class PasswordServiceTests
         Assert.False(s1.IsActiveAt(c.Relogio.GetUtcNow()));
         Assert.False(s2.IsActiveAt(c.Relogio.GetUtcNow()));
         Assert.True(deAdmin.IsActiveAt(c.Relogio.GetUtcNow()));
-        Assert.Contains(c.Auditoria.Entradas, e => e.Operation == "identity.session.revoke-all" && e.Outcome == AuditOutcome.Success);
+        Assert.Contains(c.Dados.EntradasPendentes, e => e.Operation == "identity.session.revoke-all" && e.Outcome == AuditOutcome.Success);
     }
 
     // Token
@@ -415,5 +456,73 @@ public class PasswordServiceTests
         Assert.False(ResetTokens.TryHash(token.Replace("ibr_", "ibs_"), out _));
         Assert.False(ResetTokens.TryHash(null, out _));
         Assert.NotEqual(ResetTokens.Generate().Token, token);
+    }
+
+    // E071-08-03: a validação da senha atual fica vinculada à efetivação (o armazenamento confere o hash validado sob a trava; a concorrência real é provada com PostgreSQL)
+
+    [Fact]
+    public async Task Troca_cuja_credencial_foi_substituida_depois_da_validacao_revalida_e_recusa_sem_sobrescrever()
+    {
+        var c = new Cenario();
+        var ana = c.NovoUsuario();
+        var atual = c.NovaSessao(ana);
+        c.ComoSessao(ana, atual);
+        var redefinido = c.Hasher.Hash(Senhas.Outra);
+        c.Dados.AntesDeEfetivar = () => ana.ReplacePasswordHash(redefinido); // a redefinição confirma entre a validação e a efetivação
+
+        await Assert.ThrowsAsync<IdentityValidationException>(() => c.Servico.ChangeOwnPasswordAsync(Senhas.Valida, "Terceira-Senha-789!"));
+
+        Assert.Equal(redefinido, ana.PasswordHash);
+        Assert.Empty(c.Dados.Pendentes);
+    }
+
+    [Fact]
+    public async Task Troca_cujo_hash_mudou_mas_a_senha_atual_continua_valida_revalida_e_conclui()
+    {
+        var c = new Cenario();
+        var ana = c.NovoUsuario();
+        var atual = c.NovaSessao(ana);
+        c.ComoSessao(ana, atual);
+        c.Dados.AntesDeEfetivar = () => ana.ReplacePasswordHash(c.Hasher.Hash(Senhas.Valida)); // regravação técnica: mesmo segredo, hash (sal) novo
+
+        await c.Servico.ChangeOwnPasswordAsync(Senhas.Valida, Senhas.Outra);
+
+        Assert.NotEqual(PasswordVerification.Failed, c.Hasher.Verify(Senhas.Outra, ana.PasswordHash));
+        Assert.Equal(1, c.Dados.EntradasPendentes.Count(e => e.Operation == "identity.password.change"));
+    }
+
+    [Fact]
+    public async Task Troca_cuja_sessao_foi_revogada_depois_da_validacao_exige_autenticacao_e_nao_altera_a_credencial()
+    {
+        var c = new Cenario();
+        var ana = c.NovoUsuario();
+        var atual = c.NovaSessao(ana);
+        c.ComoSessao(ana, atual);
+        var antes = ana.PasswordHash;
+        c.Dados.AntesDeEfetivar = () => atual.Revoke(c.Relogio.GetUtcNow());
+
+        await Assert.ThrowsAsync<AuthenticationRequiredException>(() => c.Servico.ChangeOwnPasswordAsync(Senhas.Valida, Senhas.Outra));
+
+        Assert.Equal(antes, ana.PasswordHash);
+        Assert.Empty(c.Dados.Pendentes);
+    }
+
+    [Fact]
+    public async Task Troca_com_contencao_persistente_esgota_as_tres_validacoes_sem_gravar_sem_contar_falha_e_registra_a_negacao()
+    {
+        var c = new Cenario();
+        var ana = c.NovoUsuario();
+        var atual = c.NovaSessao(ana);
+        c.ComoSessao(ana, atual);
+        c.Dados.AoEfetivar = _ => ana.ReplacePasswordHash(c.Hasher.Hash(Senhas.Valida)); // TODA tentativa: hash novo, mesma senha
+
+        var erro = await Assert.ThrowsAsync<IdentityValidationException>(() => c.Servico.ChangeOwnPasswordAsync(Senhas.Valida, Senhas.Outra));
+
+        Assert.Contains("alterada por outra operação", erro.Message);
+        Assert.Equal(3, c.Dados.Efetivacoes);
+        Assert.Equal(PasswordVerification.Success, c.Hasher.Verify(Senhas.Valida, ana.PasswordHash)); // a senha nova nunca foi gravada
+        Assert.Empty(c.Dados.Pendentes);
+        Assert.Empty(c.Dados.Contagens);
+        Assert.Equal(1, c.Auditoria.Entradas.Count(e => e.Operation == "identity.password.change" && e.Outcome == AuditOutcome.Denied));
     }
 }

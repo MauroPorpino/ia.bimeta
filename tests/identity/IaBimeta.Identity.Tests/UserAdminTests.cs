@@ -235,7 +235,7 @@ public class UserAdminTests
         Assert.Equal(UserStatus.Inactive, alvo.Status);
         Assert.Null(await c.Autenticador.AuthenticateAsync(login.Token));
         await Assert.ThrowsAsync<InvalidCredentialsException>(() => c.Autenticacao.LoginAsync("lab-a", "ana@a.com", Senhas.Valida));
-        Assert.Contains(c.Auditoria.Entradas, e => e.Operation == "identity.user.deactivate" && e.Outcome == AuditOutcome.Success);
+        Assert.Contains(c.Dados.EntradasPendentes, e => e.Operation == "identity.user.deactivate" && e.Outcome == AuditOutcome.Success);
     }
 
     [Fact]
@@ -284,8 +284,8 @@ public class UserAdminTests
         var admitido = await c.Admin.AdmitAsync(c.OrgA, "nova@a.com", "Nova", Role.User, null);
 
         Assert.Equal(c.Relogio.GetUtcNow().AddHours(24), admitido.ExpiresAt);
-        Assert.DoesNotContain(c.Auditoria.Eventos, e => e.Entrada.ToString()!.Contains(admitido.Token, StringComparison.Ordinal));
-        Assert.DoesNotContain(c.Auditoria.Eventos, e => e.Entrada.ResourceId?.Contains(admitido.Token, StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(c.Dados.EntradasPendentes.Concat(c.Auditoria.Entradas), e => e.ToString()!.Contains(admitido.Token, StringComparison.Ordinal));
+        Assert.DoesNotContain(c.Dados.EntradasPendentes.Concat(c.Auditoria.Entradas), e => e.ResourceId?.Contains(admitido.Token, StringComparison.Ordinal) == true);
     }
 
     [Fact]
@@ -555,7 +555,7 @@ public class UserAdminTests
 
     // Elevação de privilégio
 
-    private static (User Supervisor, User Admin, User Atendente) Equipe(Cenario c)
+    private static (User Supervisor, User Admin, User Atendente) Equipe(Cenario c, bool comOperacaoDeAtendimento = true)
     {
         var admin = c.Administrador();
         var supervisor = c.Existente("sup@a.com", Role.Manager, c.OrgA, nome: "Supervisor");
@@ -563,7 +563,28 @@ public class UserAdminTests
         // O supervisor recebe, por delegação individual, só o cadastro de usuários.
         c.Ajustar(supervisor, c.OrgA, Permission.UserRead, OverrideEffect.Grant);
         c.Ajustar(supervisor, c.OrgA, Permission.UserManage, OverrideEffect.Grant);
+        // D07.1-1: o Supervisor já não opera atendimento por padrão, e quem administra só alcança quem tem o que ele tem (o Atendente tem ConversationManage): para administrar Atendentes ele precisa da concessão expressa dessa permissão.
+        if (comOperacaoDeAtendimento)
+        {
+            c.Ajustar(supervisor, c.OrgA, Permission.ConversationManage, OverrideEffect.Grant);
+        }
+
         return (supervisor, admin, atendente);
+    }
+
+    [Fact]
+    public async Task D07_1_1_Supervisor_com_UserManage_mas_sem_ConversationManage_cadastra_Usuario_e_nao_Atendente_nem_gerencia_a_conta_de_um_Atendente()
+    {
+        var c = new Cenario(limite: 20);
+        var (supervisor, _, atendente) = Equipe(c, comOperacaoDeAtendimento: false);
+        c.Como(supervisor);
+
+        await c.Admin.AdmitAsync(c.OrgA, "novo2@a.com", "Novo 2", Role.User, null); // o perfil Usuário não tem nada acima do que o Supervisor tem
+
+        await Assert.ThrowsAsync<AccessDeniedException>(() => c.Admin.AdmitAsync(c.OrgA, "novo@a.com", "Novo", Role.Attendant, null)); // o Atendente tem ConversationManage
+        await Assert.ThrowsAsync<AccessDeniedException>(() => c.Admin.UpdateProfileAsync(atendente.Id, "outro@a.com", "Atendente")); // quem tem mais não é alcançado por quem tem menos
+        await Assert.ThrowsAsync<AccessDeniedException>(() => c.Senha.IssueResetAsync(c.OrgA, atendente.Id));
+        Assert.Equal("at@a.com", atendente.Email);
     }
 
     [Fact]
@@ -786,7 +807,7 @@ public class UserAdminTests
         var depois = await c.Admin.GetAsync(gestor.Id);
         Assert.False(depois.Customized);
         Assert.DoesNotContain(depois.Permissions, p => p.Override is not null);
-        Assert.Contains(c.Auditoria.Entradas, e => e.Operation.StartsWith("identity.permission.override", StringComparison.Ordinal) && e.Outcome == AuditOutcome.Success);
+        Assert.Contains(c.Dados.EntradasPendentes, e => e.Operation.StartsWith("identity.permission.override", StringComparison.Ordinal) && e.Outcome == AuditOutcome.Success);
     }
 
     [Fact]
@@ -1104,7 +1125,7 @@ public class UserAdminTests
         Assert.Equal(UserStatus.Active, dono.Status);
         Assert.False(dono.IsInitialAdministrator);
         Assert.DoesNotContain(c.Auditoria.Eventos, e => e.Entrada.ToString()!.Contains(novo.Token, StringComparison.Ordinal) || e.Entrada.ToString()!.Contains(primeiro.Token, StringComparison.Ordinal));
-        Assert.Contains(c.Auditoria.Entradas, e => e.Operation == "identity.tenant-admin.first-access.reissue" && e.Outcome == AuditOutcome.Success);
+        Assert.Contains(c.Dados.EntradasPendentes, e => e.Operation == "identity.tenant-admin.first-access.reissue" && e.Outcome == AuditOutcome.Success);
     }
 
     [Fact]

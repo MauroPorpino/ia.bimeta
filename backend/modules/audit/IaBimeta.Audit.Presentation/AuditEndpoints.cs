@@ -17,10 +17,11 @@ public static class AuditEndpoints
     {
         var grupo = app.MapGroup("/audit-events").AddEndpointFilter(TratarErrosDaAuditoria);
 
-        grupo.MapGet("/", async (int? take, string? operation, string? resourceId, AuditQueryService servico, CancellationToken ct) =>
+        grupo.MapGet("/", async (int? take, string? operation, string? resourceId, AuditQueryService servico, IEnumerable<IAuditReasonDisclosure> politicas, CancellationToken ct) =>
         {
             var eventos = await servico.ListAsync(take, operation, resourceId, ct);
-            return Results.Ok(eventos.Select(AuditEventResponse.From));
+            var lista = politicas.ToList();
+            return Results.Ok(eventos.Select(e => AuditEventResponse.From(e, lista)));
         });
 
         return app;
@@ -57,8 +58,38 @@ public sealed record AuditEventResponse(
     string Operation,
     string ResourceType,
     string? ResourceId,
-    string Outcome)
+    string Outcome,
+    string ReasonStatus = AuditEventResponse.ReasonNone,
+    string? ReasonCode = null,
+    string? ReasonDescription = null)
 {
-    public static AuditEventResponse From(AuditEventView evento) =>
-        new(evento.Id, evento.OccurredAt, evento.ActorUserId, evento.ActorOrigin, evento.Operation, evento.ResourceType, evento.ResourceId, evento.Outcome.ToString());
+    public const string ReasonNone = "None";
+    public const string ReasonRecognized = "Recognized";
+    public const string ReasonUnavailable = "Unavailable";
+
+    /// <summary>
+    /// O motivo NUNCA sai bruto: só o código de um motivo oficial reconhecido para a operação (<c>Recognized</c>); sem motivo gravado, <c>None</c>; qualquer outro valor (registro histórico, texto livre antigo, código de outra operação) vira <c>Unavailable</c>,
+    /// sem revelar o conteúdo. A projeção é só de leitura: nada é alterado na trilha.
+    /// </summary>
+    public static AuditEventResponse From(AuditEventView evento, IReadOnlyCollection<IAuditReasonDisclosure>? politicas = null)
+    {
+        var status = ReasonNone;
+        string? codigo = null;
+        string? descricao = null;
+        if (evento.Reason is not null)
+        {
+            descricao = politicas?.Select(p => p.Describe(evento.Operation, evento.Reason)).FirstOrDefault(d => d is not null);
+            if (descricao is not null)
+            {
+                status = ReasonRecognized;
+                codigo = evento.Reason;
+            }
+            else
+            {
+                status = ReasonUnavailable;
+            }
+        }
+
+        return new(evento.Id, evento.OccurredAt, evento.ActorUserId, evento.ActorOrigin, evento.Operation, evento.ResourceType, evento.ResourceId, evento.Outcome.ToString(), status, codigo, descricao);
+    }
 }

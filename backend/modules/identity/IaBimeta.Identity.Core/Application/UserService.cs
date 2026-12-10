@@ -75,9 +75,9 @@ public sealed class UserService
     /// <summary>Concede o papel ao usuário na organização. Se já havia concessão, o papel é trocado.</summary>
     /// <exception cref="IdentityResourceNotFoundException">A organização ou o usuário não existem ou não são visíveis.</exception>
     /// <exception cref="AccessDeniedException">Falta a permissão de gerir usuários da organização.</exception>
-    public async Task GrantRoleAsync(Guid organizationId, Guid userId, Role role, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null)
+    public async Task GrantRoleAsync(Guid organizationId, Guid userId, Role role, CancellationToken cancellationToken = default, SensitiveAudit? sensitive = null, IReadOnlyList<StructureLinkRequest?>? structureLinks = null)
     {
-        await _admin.SetRoleAsync(organizationId, userId, role, cancellationToken, sensitive);
+        await _admin.SetRoleAsync(organizationId, userId, role, cancellationToken, sensitive, structureLinks);
     }
 
     /// <summary>Revoga a concessão do usuário na organização. As sessões dele passam a ter menos permissão na próxima requisição.</summary>
@@ -181,6 +181,7 @@ public sealed class UserService
                 await RequireNoAdministratorYetAsync(agora, ct);
                 await _guard.RequireIngressAsync(contexto.TenantId, agora, firstAdministrator: true, ct);
                 await _users.AddAsync(usuario, concessao, ct);
+                await _admin.StoreSuccessAsync(contexto, "identity.tenant-admin.create", usuario.Id, ct); // BL-60: pela outbox, na mesma transação
                 return true;
             }, cancellationToken);
         }
@@ -189,7 +190,6 @@ public sealed class UserService
             return false;
         }
 
-        await _audit.WriteAsync(new AuditEntry("identity.tenant-admin.create", "user", usuario.Id.ToString(), AuditOutcome.Success), cancellationToken);
         return true;
     }
 
@@ -234,6 +234,7 @@ public sealed class UserService
 
                 await _guard.RequireIngressAsync(contexto.TenantId, agora, firstAdministrator: !habilitado, ct);
                 await _users.AddAsync(usuario, concessao, ct);
+                await _admin.StoreSuccessAsync(contexto, "identity.tenant-admin.create", usuario.Id, ct); // BL-60: pela outbox, na mesma transação
                 return true;
             }, cancellationToken);
         }
@@ -242,7 +243,6 @@ public sealed class UserService
             return false;
         }
 
-        await _audit.WriteAsync(new AuditEntry("identity.tenant-admin.create", "user", usuario.Id.ToString(), AuditOutcome.Success), cancellationToken);
         return true;
     }
 
@@ -294,17 +294,19 @@ public sealed class UserService
                     await _guard.RequireIngressAsync(contexto.TenantId, agoraNaTrava, firstAdministrator: true, ct);
                 }
 
-                return (usuario: existente, reemitido: true, token: await IssueFirstAdministratorTokenAsync(contexto.TenantId, existente.Id, agoraNaTrava, ct));
+                var tokenReemitido = await IssueFirstAdministratorTokenAsync(contexto.TenantId, existente.Id, agoraNaTrava, ct);
+                await _admin.StoreSuccessAsync(contexto, "identity.tenant-admin.first-access.reissue", existente.Id, ct); // BL-60: pela outbox, na mesma transação (registra QUEM e o quê, nunca o token)
+                return (usuario: existente, reemitido: true, token: tokenReemitido);
             }
 
             await RequireNoAdministratorYetAsync(agoraNaTrava, ct);
             await _guard.RequireIngressAsync(contexto.TenantId, agoraNaTrava, firstAdministrator: true, ct);
             await _users.AddAsync(usuario, concessao, ct);
-            return (usuario, reemitido: false, token: await IssueFirstAdministratorTokenAsync(contexto.TenantId, usuario.Id, agoraNaTrava, ct));
+            var tokenNovo = await IssueFirstAdministratorTokenAsync(contexto.TenantId, usuario.Id, agoraNaTrava, ct);
+            await _admin.StoreSuccessAsync(contexto, "identity.tenant-admin.provision", usuario.Id, ct);
+            return (usuario, reemitido: false, token: tokenNovo);
         }, cancellationToken);
 
-        // A auditoria registra QUEM (conta) e o quê, nunca o token.
-        await _audit.WriteAsync(new AuditEntry(emitido.reemitido ? "identity.tenant-admin.first-access.reissue" : "identity.tenant-admin.provision", "user", emitido.usuario.Id.ToString(), AuditOutcome.Success), cancellationToken);
         return new FirstAdministratorIssued(emitido.token.Token, emitido.token.ExpiresAt, emitido.reemitido);
     }
 

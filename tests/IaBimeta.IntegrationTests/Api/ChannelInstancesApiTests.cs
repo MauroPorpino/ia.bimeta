@@ -112,7 +112,7 @@ public sealed class ChannelInstancesApiTests(PostgresFixture banco)
         var c = await CenarioDeConversas.CriarAsync(banco, "apiencinv");
         var matriz = await c.CriarUnidadeAsync(c.OrganizacaoId, "Matriz", matriz: true);
         var filial = await c.CriarUnidadeAsync(c.OrganizacaoId, "Filial");
-        var gestor = await banco.CriarUsuarioAsync(c.Tenant, c.OrganizacaoId, Role.Manager);
+        var gestor = await banco.CriarUsuarioAsync(c.Tenant, c.OrganizacaoId, Role.Attendant); // D07.1-1: quem tem ConversationManage por padrão é o Atendente (o Supervisor só com concessão individual)
         var canal = await c.CriarCanalAsync(new[] { matriz, filial });
         await using var api = await ApiServer.StartAsync("Development", ConfiguracaoComSimulador());
         var (_, entrada) = await SimularAsync(api, c.Tenant.Slug, "/simulator/inbound", new { channelInstanceId = canal.Value, contactRef = "5511999990001", organizationId = c.OrganizacaoId, businessUnitId = matriz, text = "oi" });

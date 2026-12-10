@@ -45,6 +45,8 @@ interface ConfirmarComMotivoProps {
   motivoObrigatorio: boolean;
   /** Os motivos predefinidos da operação (alternativa B: sem texto livre). Obrigatório quando o motivo é pedido. */
   motivos?: MotivoOpcao[];
+  /** Quando preenchida, o catálogo oficial de motivos não está disponível e a operação (que depende de motivo válido) fica BLOQUEADA, com esta mensagem. */
+  catalogoIndisponivel?: string | null;
   /** Destaca uma consequência especial (por exemplo, a remoção do último vínculo restritivo AMPLIA o acesso). */
   alerta?: string;
   rotuloDeConfirmar: string;
@@ -57,17 +59,22 @@ interface ConfirmarComMotivoProps {
 /**
  * H06-UI-09: confirmação de uma operação sensível. Exige o marcador "Confirmo" e, onde a decisão pede, o motivo, ESCOLHIDO de uma lista predefinida da operação (sem texto livre). É ajuda de interface: o backend valida confirmação e motivo e é a autoridade.
  */
-export function ConfirmarComMotivo({ titulo, texto, motivoObrigatorio, motivos, alerta, rotuloDeConfirmar, perigo = true, ocupado = false, onConfirmar, onCancelar }: ConfirmarComMotivoProps) {
+export function ConfirmarComMotivo({ titulo, texto, motivoObrigatorio, motivos, catalogoIndisponivel = null, alerta, rotuloDeConfirmar, perigo = true, ocupado = false, onConfirmar, onCancelar }: ConfirmarComMotivoProps) {
   const [motivo, setMotivo] = useState('');
   const [confirmado, setConfirmado] = useState(false);
   const pedeMotivo = motivos !== undefined && motivos.length > 0;
-  const valido = confirmado && (!motivoObrigatorio || motivo !== '');
+  const valido = confirmado && catalogoIndisponivel === null && (!motivoObrigatorio || motivo !== '');
   return (
     <Dialogo titulo={titulo} onFechar={onCancelar}>
       <div>{texto}</div>
       {alerta && (
         <p className="aviso" role="note">
           {alerta}
+        </p>
+      )}
+      {catalogoIndisponivel && (
+        <p className="erro-campo" role="alert">
+          {catalogoIndisponivel}
         </p>
       )}
       {pedeMotivo && (
