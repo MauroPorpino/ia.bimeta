@@ -82,6 +82,14 @@ public sealed class IdentityDbContext : DbContext
         modelBuilder.ApplyConfiguration(new UserStructureLinkConfiguration());
         modelBuilder.ApplyConfiguration(new StructureMappingConfiguration());
 
+        // Etapa 07.2A: subdomínio comercial (Licensing). Catálogo da plataforma e registros preparatórios: sem filtro de tenant (não são ITenantOwned); só o serviço comercial os lê e grava, no contexto da plataforma.
+        modelBuilder.ApplyConfiguration(new PriceTableConfiguration());
+        modelBuilder.ApplyConfiguration(new PriceTableVersionConfiguration());
+        modelBuilder.ApplyConfiguration(new PriceBandRowConfiguration());
+        modelBuilder.ApplyConfiguration(new LicenseContractConfiguration());
+        modelBuilder.ApplyConfiguration(new SpecialConditionConfiguration());
+        modelBuilder.ApplyConfiguration(new ContractHistoryEntryConfiguration());
+
         modelBuilder.Entity<LoginThrottle>().HasQueryFilter(t => t.TenantId == TenantAtual);
         modelBuilder.Entity<User>().HasQueryFilter(u => u.TenantId == TenantAtual);
         modelBuilder.Entity<UserOrganizationGrant>().HasQueryFilter(g => g.TenantId == TenantAtual);

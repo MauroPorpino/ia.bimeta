@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Auditoria } from './Auditoria';
+import { AuditoriaComercial } from './AuditoriaComercial';
+import { Comercial } from './Comercial';
 import { EmpresaDetalhe } from './EmpresaDetalhe';
 import { Empresas } from './Empresas';
 import { MinhaConta } from './MinhaConta';
@@ -137,8 +139,10 @@ function Painel({ api, onSair }: { api: PlataformaApi; onSair: () => void }) {
           {atual?.chave === 'visao-geral' && <VisaoGeral api={api} />}
           {atual?.chave === 'empresas' &&
             (slug ? <EmpresaDetalhe api={api} me={me} slug={slug} onVoltar={() => setSlug(null)} /> : <Empresas api={api} me={me} onAbrir={setSlug} />)}
+          {atual?.chave === 'comercial' && <Comercial api={api} me={me} />}
           {atual?.chave === 'operadores' && <Operadores api={api} me={me} />}
           {atual?.chave === 'auditoria' && <Auditoria api={api} />}
+          {atual?.chave === 'auditoria-comercial' && <AuditoriaComercial api={api} />}
           {atual?.chave === 'conta' && <MinhaConta api={api} me={me} onSair={() => void sair()} />}
           {!atual && <p className="discreto">Este operador não tem acesso a nenhuma área do painel.</p>}
         </main>

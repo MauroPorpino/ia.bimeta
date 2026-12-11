@@ -22,4 +22,4 @@ public interface IAuditRepository
 
 public sealed record AuditQuery(int Take, string? Operation, string? ResourceId);
 
-public sealed record AuditPageQuery(int Skip, int Take, string? OperationContains, string? ResourceContains, string? Outcome, DateTimeOffset? From, DateTimeOffset? To);
+public sealed record AuditPageQuery(int Skip, int Take, string? OperationContains, string? ResourceContains, string? Outcome, DateTimeOffset? From, DateTimeOffset? To, string? OperationPrefix = null);

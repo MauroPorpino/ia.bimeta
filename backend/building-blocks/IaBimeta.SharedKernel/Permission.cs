@@ -159,4 +159,21 @@ public enum Permission
     /// entra em <c>EmbeddedSessionPolicy.AllowedPermissions</c>.
     /// </summary>
     QueueSupervise = 46,
+
+    // ---- Gestão comercial da plataforma (Etapa 07.2A, DE-E07-H17 e H22). SÓ no tenant técnico. Registros PREPARATÓRIOS: nenhuma destas permissões altera limite, vagas, usuários, sessões ou situação de empresa. ----
+
+    /// <summary>Consultar tabelas comerciais, contratos preparatórios, condições, histórico comercial, simulações e a ocupação AGREGADA de vagas (sem dado individual).</summary>
+    PlatformCommercialRead = 50,
+
+    /// <summary>Criar e versionar tabelas comerciais, editar rascunhos, publicar versões (irreversível), definir a padrão e arquivar.</summary>
+    PlatformPriceTableManage = 51,
+
+    /// <summary>Preparar, alterar e descartar contratos comerciais PREPARATÓRIOS (sem ativação nem efeito operacional).</summary>
+    PlatformContractManage = 52,
+
+    /// <summary>Registrar, programar o encerramento e cancelar condições especiais (desconto percentual, desconto fixo ou mensalidade negociada) de contratos preparatórios.</summary>
+    PlatformDiscountManage = 53,
+
+    /// <summary>Consultar a auditoria comercial da plataforma (eventos de tabelas, contratos e condições, sem valores).</summary>
+    PlatformCommercialAuditRead = 54,
 }

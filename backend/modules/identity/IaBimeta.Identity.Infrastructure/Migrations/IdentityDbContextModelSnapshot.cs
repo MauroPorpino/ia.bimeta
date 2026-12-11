@@ -322,6 +322,453 @@ namespace IaBimeta.Identity.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.ContractHistoryEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<string>("CalculationRuleVersion")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("calculation_rule_version");
+
+                    b.Property<string>("CommercialTimeZone")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("commercial_time_zone");
+
+                    b.Property<string>("CompositionHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("composition_hash");
+
+                    b.Property<Guid>("ContractId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("contract_id");
+
+                    b.Property<Guid>("CustomerTenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("kind");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at");
+
+                    b.Property<string>("ReasonCode")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("reason_code");
+
+                    b.Property<DateOnly>("RecordedOn")
+                        .HasColumnType("date")
+                        .HasColumnName("recorded_on");
+
+                    b.Property<int>("Sequence")
+                        .HasColumnType("integer")
+                        .HasColumnName("sequence");
+
+                    b.Property<string>("Snapshot")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("snapshot");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContractId", "Sequence")
+                        .IsUnique()
+                        .HasDatabaseName("ux_license_contract_history_sequence");
+
+                    b.ToTable("license_contract_history", "identity");
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.LicenseContract", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<string>("CurrencyCode")
+                        .IsRequired()
+                        .HasColumnType("character(3)")
+                        .HasColumnName("currency_code");
+
+                    b.Property<Guid>("CustomerTenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("DiscardedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("discarded_at");
+
+                    b.Property<Guid?>("DiscardedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("discarded_by_user_id");
+
+                    b.Property<int>("LicensedQuantity")
+                        .HasColumnType("integer")
+                        .HasColumnName("licensed_quantity");
+
+                    b.Property<DateOnly?>("PlannedEndDate")
+                        .HasColumnType("date")
+                        .HasColumnName("planned_end_date");
+
+                    b.Property<DateOnly>("PlannedStartDate")
+                        .HasColumnType("date")
+                        .HasColumnName("planned_start_date");
+
+                    b.Property<Guid>("PriceTableId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("price_table_id");
+
+                    b.Property<Guid>("PriceTableVersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("price_table_version_id");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerTenantId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_license_contracts_open_per_tenant")
+                        .HasFilter("status = 1");
+
+                    b.HasIndex("PriceTableId");
+
+                    b.HasIndex("PriceTableVersionId");
+
+                    b.ToTable("license_contracts", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_license_contracts_currency", "currency_code ~ '^[A-Z]{3}$'");
+
+                            t.HasCheckConstraint("ck_license_contracts_dates", "planned_end_date IS NULL OR planned_end_date >= planned_start_date");
+
+                            t.HasCheckConstraint("ck_license_contracts_quantity", "licensed_quantity BETWEEN 1 AND 100000");
+
+                            t.HasCheckConstraint("ck_license_contracts_status", "status IN (1, 9)");
+                        });
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.PriceBandRow", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("version_id");
+
+                    b.Property<int>("Ordinal")
+                        .HasColumnType("integer")
+                        .HasColumnName("ordinal");
+
+                    b.Property<int>("FromQuantity")
+                        .HasColumnType("integer")
+                        .HasColumnName("from_quantity");
+
+                    b.Property<int?>("ToQuantity")
+                        .HasColumnType("integer")
+                        .HasColumnName("to_quantity");
+
+                    b.Property<decimal>("UnitPrice")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)")
+                        .HasColumnName("unit_price");
+
+                    b.HasKey("VersionId", "Ordinal");
+
+                    b.ToTable("license_price_bands", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_license_price_bands_from", "from_quantity >= 1 AND from_quantity <= 100000");
+
+                            t.HasCheckConstraint("ck_license_price_bands_price", "unit_price >= 0.01 AND unit_price <= 99999999.99");
+
+                            t.HasCheckConstraint("ck_license_price_bands_to", "to_quantity IS NULL OR (to_quantity >= from_quantity AND to_quantity <= 100000)");
+                        });
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.PriceTable", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<string>("CurrencyCode")
+                        .IsRequired()
+                        .HasColumnType("character(3)")
+                        .HasColumnName("currency_code");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("description");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_default");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("name");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IsDefault")
+                        .IsUnique()
+                        .HasDatabaseName("ux_license_price_tables_default")
+                        .HasFilter("is_default");
+
+                    b.ToTable("license_price_tables", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_license_price_tables_currency", "currency_code ~ '^[A-Z]{3}$'");
+
+                            t.HasCheckConstraint("ck_license_price_tables_default_active", "NOT is_default OR status = 1");
+
+                            t.HasCheckConstraint("ck_license_price_tables_status", "status IN (1, 2)");
+                        });
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.PriceTableVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("CompositionHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("composition_hash");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<DateOnly>("EffectiveFrom")
+                        .HasColumnType("date")
+                        .HasColumnName("effective_from");
+
+                    b.Property<int>("MinimumQuantity")
+                        .HasColumnType("integer")
+                        .HasColumnName("minimum_quantity");
+
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("published_at");
+
+                    b.Property<Guid?>("PublishedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("published_by_user_id");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<Guid>("TableId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("table_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by_user_id");
+
+                    b.Property<int>("VersionNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("version_number");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TableId", "EffectiveFrom")
+                        .IsUnique()
+                        .HasDatabaseName("ux_license_price_table_versions_published_date")
+                        .HasFilter("status = 2");
+
+                    b.HasIndex("TableId", "VersionNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ux_license_price_table_versions_number");
+
+                    b.ToTable("license_price_table_versions", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_license_price_table_versions_hash", "status = 1 OR composition_hash IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_license_price_table_versions_minimum", "minimum_quantity BETWEEN 1 AND 100000");
+
+                            t.HasCheckConstraint("ck_license_price_table_versions_status", "status IN (1, 2)");
+                        });
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.SpecialCondition", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<decimal?>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<DateTimeOffset?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at");
+
+                    b.Property<Guid?>("CancelledByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cancelled_by_user_id");
+
+                    b.Property<DateOnly?>("CancelledOn")
+                        .HasColumnType("date")
+                        .HasColumnName("cancelled_on");
+
+                    b.Property<Guid>("ContractId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("contract_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<Guid>("CustomerTenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("EndScheduledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("end_scheduled_at");
+
+                    b.Property<Guid?>("EndScheduledByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("end_scheduled_by_user_id");
+
+                    b.Property<DateOnly?>("EndScheduledOn")
+                        .HasColumnType("date")
+                        .HasColumnName("end_scheduled_on");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer")
+                        .HasColumnName("kind");
+
+                    b.Property<decimal?>("Percent")
+                        .HasPrecision(7, 4)
+                        .HasColumnType("numeric(7,4)")
+                        .HasColumnName("percent");
+
+                    b.Property<DateOnly>("RecordedOn")
+                        .HasColumnType("date")
+                        .HasColumnName("recorded_on");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<DateOnly>("ValidFrom")
+                        .HasColumnType("date")
+                        .HasColumnName("valid_from");
+
+                    b.Property<DateOnly?>("ValidUntil")
+                        .HasColumnType("date")
+                        .HasColumnName("valid_until");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContractId", "ValidFrom")
+                        .HasDatabaseName("ix_license_special_conditions_contract_from");
+
+                    b.ToTable("license_special_conditions", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_license_special_conditions_from_day1", "EXTRACT(DAY FROM valid_from) = 1");
+
+                            t.HasCheckConstraint("ck_license_special_conditions_kind", "(kind = 1 AND percent IS NOT NULL AND amount IS NULL AND percent > 0 AND percent <= 100) OR (kind = 2 AND percent IS NULL AND amount IS NOT NULL AND amount > 0) OR (kind = 3 AND percent IS NULL AND amount IS NOT NULL AND amount >= 0)");
+
+                            t.HasCheckConstraint("ck_license_special_conditions_range", "valid_until IS NULL OR valid_until > valid_from");
+
+                            t.HasCheckConstraint("ck_license_special_conditions_status", "status IN (1, 2)");
+
+                            t.HasCheckConstraint("ck_license_special_conditions_until_day1", "valid_until IS NULL OR EXTRACT(DAY FROM valid_until) = 1");
+                        });
+                });
+
             modelBuilder.Entity("IaBimeta.Identity.Domain.LoginThrottle", b =>
                 {
                     b.Property<Guid>("TenantId")
@@ -799,6 +1246,10 @@ namespace IaBimeta.Identity.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<bool>("CommercialApprovalPending")
+                        .HasColumnType("boolean")
+                        .HasColumnName("commercial_approval_pending");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -943,6 +1394,57 @@ namespace IaBimeta.Identity.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("TenantId", "ConnectionId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.ContractHistoryEntry", b =>
+                {
+                    b.HasOne("IaBimeta.Identity.Domain.Licensing.LicenseContract", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.LicenseContract", b =>
+                {
+                    b.HasOne("IaBimeta.Identity.Domain.Licensing.PriceTable", null)
+                        .WithMany()
+                        .HasForeignKey("PriceTableId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("IaBimeta.Identity.Domain.Licensing.PriceTableVersion", null)
+                        .WithMany()
+                        .HasForeignKey("PriceTableVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.PriceBandRow", b =>
+                {
+                    b.HasOne("IaBimeta.Identity.Domain.Licensing.PriceTableVersion", null)
+                        .WithMany()
+                        .HasForeignKey("VersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.PriceTableVersion", b =>
+                {
+                    b.HasOne("IaBimeta.Identity.Domain.Licensing.PriceTable", null)
+                        .WithMany()
+                        .HasForeignKey("TableId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("IaBimeta.Identity.Domain.Licensing.SpecialCondition", b =>
+                {
+                    b.HasOne("IaBimeta.Identity.Domain.Licensing.LicenseContract", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

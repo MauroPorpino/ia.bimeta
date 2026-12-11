@@ -87,11 +87,17 @@ internal static class RetentionInventory
         ["conversations.optout_reviews"] = (DataClass.LegalRecord, "ocorrência de possível saída do cliente e a decisão da pessoa autorizada sobre o consentimento (ADR 0041, E2.4): resolvida uma única vez (o banco recusa a segunda atualização e qualquer exclusão); guarda só o motivo, a palavra normalizada e o responsável, nunca o texto livre. Mesma retenção provisória do consentimento: sem prazo definido, sem expurgo, a política depende da avaliação jurídica e da LGPD (D7)"),
         ["contact_center.audit_outbox"] = (DataClass.LegalRecord, "auditoria pendente de entrega ao Audit"),
         ["identity.audit_outbox"] = (DataClass.LegalRecord, "auditoria do Embedded pendente de entrega ao Audit (E1-R): guardada na transação do consumo do ticket, entregue pelo Worker e apagada só depois da entrega"),
+        ["identity.license_contract_history"] = (DataClass.LegalRecord, "histórico comercial dos contratos PREPARATÓRIOS (Etapa 07.2A): SOMENTE ACRÉSCIMO (o banco recusa UPDATE, DELETE e TRUNCATE), com instantâneo da composição, regra de cálculo, fuso comercial, operador e motivo. Sem prazo de retenção definido: a política pós-encerramento é a PI-04 (07.2B); a ausência de prazo NÃO autoriza exclusão"),
         ["tenancy.tenant_status_changes"] = (DataClass.LegalRecord, "histórico de situação da empresa (Etapa 02, ADR 0043): SOMENTE INCLUSÃO, com situação anterior e nova, motivo informado pelo operador da plataforma, operador e instante. Evidência de suspensão e reativação. Não se apaga por prazo; sem prazo de retenção definido: a ausência de prazo NÃO autoriza exclusão. Qualquer prazo ou pseudonimização do operador depende de decisão jurídica e de negócio. Sai só com o encerramento da empresa, por procedimento próprio"),
         ["ai_gateway.ai_requests"] = (DataClass.LegalRecord, "ledger de consumo de IA (a correlação com o atendimento é a parte a pseudonimizar)"),
 
         // Cadastro e configuração
         ["tenancy.tenants"] = (DataClass.Configuration, "empresas"),
+        ["identity.license_price_tables"] = (DataClass.Configuration, "tabelas comerciais da plataforma (Etapa 07.2A): nome, moeda e situação; sem dado de cliente"),
+        ["identity.license_price_table_versions"] = (DataClass.Configuration, "versões das tabelas comerciais: vigência, mínimo contratual e hash da composição; a publicada é imutável (gatilho)"),
+        ["identity.license_price_bands"] = (DataClass.Configuration, "faixas progressivas das versões (quantidades e preço unitário); imutáveis na versão publicada"),
+        ["identity.license_contracts"] = (DataClass.Configuration, "contratos comerciais PREPARATÓRIOS por empresa (Etapa 07.2A): só Em preparação ou Descartado, sem efeito operacional; nunca excluídos (descartados). Pós-encerramento: PI-04 (07.2B)"),
+        ["identity.license_special_conditions"] = (DataClass.Configuration, "condições especiais dos contratos preparatórios (desconto ou mensalidade negociada, meses inteiros); nunca excluídas (canceladas ou encerradas)"),
         ["identity.integration_connections"] = (DataClass.Configuration, "conexões de integração do Embedded (ADR 0039): modo, origens permitidas e situação; nenhum segredo"),
         ["identity.integration_keys"] = (DataClass.Configuration, "chaves de assinatura do Embedded: identificador público e segredo CIFRADO (AES-GCM); revogação e rotação por procedimento próprio"),
         ["tenancy.organizations"] = (DataClass.Configuration, "organizações"),

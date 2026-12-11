@@ -323,7 +323,8 @@ internal sealed class PlatformCompanyService
             politica.MaxUsers is { } teto ? Math.Max(0, usadas - teto) : 0);
     }
 
-    private async Task<SeatsView> GetSeatsAsync(TenantId tenantId, CancellationToken cancellationToken) =>
+    /// <summary>A ocupação agregada (só contagens) de uma empresa. NÃO autoriza: quem chama já autorizou (as rotas de empresa e, na 07.2A, o seatSummary do contrato comercial, depois da permissão comercial).</summary>
+    internal async Task<SeatsView> GetSeatsAsync(TenantId tenantId, CancellationToken cancellationToken) =>
         await WithTargetAsync(tenantId, async sp =>
         {
             var armazenamento = sp.GetRequiredService<IUserAdminStore>();

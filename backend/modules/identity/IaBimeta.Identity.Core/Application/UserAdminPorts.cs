@@ -100,10 +100,20 @@ public interface IUserAdminStore
 
     Task AddOverrideAsync(UserPermissionOverride item, CancellationToken cancellationToken);
 
+    /// <summary>Remove um ajuste. R2 (DE-E07-H22): recusa linha com aprovação comercial pendente — essa só se resolve por <see cref="ResolveCommercialApprovalAsync"/>.</summary>
     Task RemoveOverrideAsync(UserPermissionOverride item, CancellationToken cancellationToken);
 
-    /// <summary>Remove todos os ajustes do usuário num escopo (a organização, ou o tenant com nulo). Devolve quantos removeu.</summary>
+    /// <summary>
+    /// Remove todos os ajustes do usuário num escopo (a organização, ou o tenant com nulo). Devolve quantos removeu. R2 (DE-E07-H22): linhas com aprovação comercial PENDENTE nunca são removidas; a restrição
+    /// individual que tenham é retirada (a linha volta a ser só a pendência, continua negada).
+    /// </summary>
     Task<int> RemoveOverridesAsync(Guid userId, Guid? organizationId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// R2 (DE-E07-H22): a ÚNICA porta que encerra a pendência — usada só pela aprovação expressa (<see cref="CommercialAccessTransitionService"/>, contexto de sistema, sob a trava exclusiva). Sem restrição individual,
+    /// remove a linha (a permissão passa a valer pelo papel); com restrição individual, só desmarca a pendência (a restrição é PRESERVADA). Recusa linha não pendente.
+    /// </summary>
+    Task ResolveCommercialApprovalAsync(UserPermissionOverride item, CancellationToken cancellationToken);
 
     Task SaveChangesAsync(CancellationToken cancellationToken);
 }

@@ -1,5 +1,18 @@
 import { ApiError } from '../api/client';
 import type {
+  BandValidation,
+  CommercialAuditItem,
+  CompanyCommercial,
+  ContractHistory,
+  ExpansionResult,
+  PriceTableDetail,
+  PriceTableSummary,
+  QuoteResult,
+  ReadjustmentResult,
+  ReasonGroup,
+  ReductionResult,
+} from './comercial-modelo';
+import type {
   AuditFilters,
   AuditItem,
   CompanyDetail,
@@ -222,6 +235,50 @@ export function createPlataformaApi(opcoes: PlataformaApiOptions = {}) {
 
     /** `from` e `to` já em ISO 8601. */
     auditoria: (filtros: Partial<AuditFilters> & { page?: number; pageSize?: number }) => requisitar<Pagina<AuditItem>>('GET', '/platform/audit', { consulta: filtros }),
+
+    // Etapa 07.2A — gestão comercial (registros preparatórios, sem efeito operacional). Valores monetários vão e voltam como CADEIAS decimais.
+    motivosComerciais: () => requisitar<ReasonGroup[]>('GET', '/platform/commercial/reasons'),
+    tabelasComerciais: () => requisitar<PriceTableSummary[]>('GET', '/platform/commercial/price-tables'),
+    tabelaComercial: (id: string) => requisitar<PriceTableDetail>('GET', `/platform/commercial/price-tables/${encodeURIComponent(id)}`),
+    criarTabelaComercial: (pedido: { name: string; description?: string }) => requisitar<PriceTableDetail>('POST', '/platform/commercial/price-tables', { corpo: { ...pedido, currency: 'BRL' } }),
+    definirTabelaPadrao: (id: string, reason: string) =>
+      requisitar<PriceTableDetail>('POST', `/platform/commercial/price-tables/${encodeURIComponent(id)}/default`, { corpo: { confirm: true, reason } }),
+    arquivarTabela: (id: string, reason: string) => requisitar<PriceTableDetail>('POST', `/platform/commercial/price-tables/${encodeURIComponent(id)}/archive`, { corpo: { confirm: true, reason } }),
+    novaVersao: (id: string, copyFromVersionId?: string) =>
+      requisitar<PriceTableDetail>('POST', `/platform/commercial/price-tables/${encodeURIComponent(id)}/versions`, { corpo: { copyFromVersionId: copyFromVersionId ?? null } }),
+    validarFaixas: (bands: Array<{ from: number; to: number | null; unitPrice: string }>, previewQuantity?: number) =>
+      requisitar<BandValidation>('POST', '/platform/commercial/price-versions/validate', { corpo: { bands, previewQuantity: previewQuantity ?? null } }),
+    salvarRascunho: (versionId: string, pedido: { effectiveFrom: string; minimumQuantity: number; bands: Array<{ from: number; to: number | null; unitPrice: string }>; revision: number }) =>
+      requisitar<PriceTableDetail>('PUT', `/platform/commercial/price-versions/${encodeURIComponent(versionId)}`, { corpo: pedido }),
+    excluirRascunho: (versionId: string) => requisitar<PriceTableDetail>('DELETE', `/platform/commercial/price-versions/${encodeURIComponent(versionId)}`),
+    publicarVersao: (versionId: string, reason: string) =>
+      requisitar<PriceTableDetail>('POST', `/platform/commercial/price-versions/${encodeURIComponent(versionId)}/publish`, { corpo: { confirm: true, reason } }),
+    contratoComercial: (slug: string) => requisitar<CompanyCommercial>('GET', `${emp(slug)}/commercial/contract`),
+    historicoComercial: (slug: string, asOf?: string) => requisitar<ContractHistory>('GET', `${emp(slug)}/commercial/contract/history`, { consulta: { asOf } }),
+    prepararContrato: (slug: string, pedido: { versionId: string; quantity: number; plannedStartDate: string; plannedEndDate?: string | null; reason: string }) =>
+      requisitar<CompanyCommercial>('POST', `${emp(slug)}/commercial/contract`, { corpo: { ...pedido, confirm: true } }),
+    alterarContrato: (
+      slug: string,
+      pedido: { versionId: string; quantity: number; plannedStartDate: string; plannedEndDate?: string | null; plannedEndDateAction?: 'keep' | 'set' | 'clear'; revision: number; reason: string; negotiatedFeeReview?: { mode: 'keep' | 'replace'; amount?: string } },
+    ) => requisitar<CompanyCommercial>('PUT', `${emp(slug)}/commercial/contract`, { corpo: { ...pedido, confirm: true } }),
+    descartarContrato: (slug: string, revision: number, reason: string) =>
+      requisitar<CompanyCommercial>('POST', `${emp(slug)}/commercial/contract/discard`, { corpo: { revision, reason, confirm: true } }),
+    registrarCondicao: (slug: string, pedido: { kind: string; value: string; validFrom: string; validUntil?: string | null; reason: string }) =>
+      requisitar<CompanyCommercial>('POST', `${emp(slug)}/commercial/conditions`, { corpo: { ...pedido, confirm: true } }),
+    programarEncerramento: (slug: string, id: string, validUntil: string, reason: string) =>
+      requisitar<CompanyCommercial>('POST', `${emp(slug)}/commercial/conditions/${encodeURIComponent(id)}/schedule-end`, { corpo: { validUntil, reason, confirm: true } }),
+    cancelarCondicao: (slug: string, id: string, reason: string) =>
+      requisitar<CompanyCommercial>('POST', `${emp(slug)}/commercial/conditions/${encodeURIComponent(id)}/cancel`, { corpo: { reason, confirm: true } }),
+    simularCotacao: (pedido: { versionId?: string; tableId?: string; date?: string; quantity: number; condition?: { kind: string; value: string } | null }) =>
+      requisitar<QuoteResult>('POST', '/platform/commercial/simulations/quote', { corpo: pedido }),
+    simularAmpliacao: (pedido: { scenario: { companySlug?: string; versionId?: string; quantity?: number }; events: Array<{ quantity: number; availabilityDate: string }>; hypotheticalNegotiatedFee?: string }) =>
+      requisitar<ExpansionResult>('POST', '/platform/commercial/simulations/expansion', { corpo: pedido }),
+    simularReducao: (pedido: { scenario: { companySlug?: string; versionId?: string; quantity?: number }; newQuantity: number; hypotheticalNegotiatedFee?: string }) =>
+      requisitar<ReductionResult>('POST', '/platform/commercial/simulations/reduction', { corpo: pedido }),
+    simularReajuste: (pedido: { scenario?: { companySlug?: string; versionId?: string; quantity?: number } | null; sourceVersionId?: string; targetVersionId: string; effectiveFrom: string }) =>
+      requisitar<ReadjustmentResult>('POST', '/platform/commercial/simulations/readjustment', { corpo: pedido }),
+    auditoriaComercial: (filtros: Partial<AuditFilters> & { page?: number; pageSize?: number }) =>
+      requisitar<Pagina<CommercialAuditItem>>('GET', '/platform/commercial/audit', { consulta: filtros }),
   };
 }
 

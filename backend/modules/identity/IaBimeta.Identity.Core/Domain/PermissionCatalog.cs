@@ -63,6 +63,11 @@ public static class PermissionCatalog
         new(Permission.PlatformOperatorManage, "Operadores", "Gerir operadores da plataforma", true),
         new(Permission.PlatformPermissionManage, "Operadores", "Atribuir o perfil de administrador e personalizar permissões de operadores", true),
         new(Permission.PlatformAuditRead, "Auditoria", "Consultar a auditoria administrativa", true),
+        new(Permission.PlatformCommercialRead, "Comercial", "Consultar tabelas, contratos preparatórios, condições, histórico e simulações", true),
+        new(Permission.PlatformPriceTableManage, "Comercial", "Gerir tabelas comerciais e publicar versões", true),
+        new(Permission.PlatformContractManage, "Comercial", "Gerir contratos comerciais preparatórios", true),
+        new(Permission.PlatformDiscountManage, "Comercial", "Gerir condições especiais (descontos e mensalidade negociada)", true),
+        new(Permission.PlatformCommercialAuditRead, "Comercial", "Consultar a auditoria comercial", true),
     };
 
     private static readonly Dictionary<Permission, PermissionInfo> PlatformByPermission = PlatformItems.ToDictionary(i => i.Permission);

@@ -9,6 +9,7 @@ using IaBimeta.AiGateway.Application;
 using IaBimeta.AiGateway.Infrastructure;
 using IaBimeta.AiGateway.Presentation;
 using IaBimeta.Api.Platform;
+using IaBimeta.Identity.Application.Licensing;
 using IaBimeta.Api.Channels;
 using IaBimeta.Api.ContactCenter;
 using IaBimeta.Api.Development;
@@ -94,7 +95,9 @@ public static class ApiHost
             provider => ConnectionStringOf(provider, "Identity"),
             opcoes => builder.Configuration.GetSection("Identity").Bind(opcoes),
             // As chaves mestras dos segredos das chaves de integração do Embedded (ADR 0039): do ambiente, nunca de arquivo versionado. Sem chave ativa, criar chave de integração falha fechado.
-            segredos => builder.Configuration.GetSection("Identity:Secrets").Bind(segredos));
+            segredos => builder.Configuration.GetSection("Identity:Secrets").Bind(segredos),
+            // Etapa 07.2A (DE-E07-H23): o fuso comercial único (Licensing:CommercialTimeZone, IANA; padrão America/Sao_Paulo), validado na partida.
+            comercial => builder.Configuration.GetSection(CommercialTimeZoneOptions.Section).Bind(comercial));
 
         // Etapa 4: os eventos duráveis vão para o OUTBOX do módulo emissor, gravados na mesma transação da mudança de estado
         // (BOUNDARIES.md §12.9). Quem os entrega aos consumidores (o relay) é o Worker, que roda como processo à parte: o Api
@@ -307,6 +310,7 @@ public static class ApiHost
         if (plataformaOpcoes.Enabled)
         {
             app.MapPlatformEndpoints();
+            app.MapCommercialEndpoints();
         }
         app.MapTenancyEndpoints();
         app.MapAuditEndpoints();

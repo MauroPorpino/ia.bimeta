@@ -1,6 +1,6 @@
 // Itens de menu do painel da plataforma. Para um novo módulo, acrescente um item aqui e a tela em PlataformaApp.
 
-export type ChaveDeMenu = 'visao-geral' | 'empresas' | 'operadores' | 'auditoria' | 'conta';
+export type ChaveDeMenu = 'visao-geral' | 'empresas' | 'comercial' | 'operadores' | 'auditoria' | 'auditoria-comercial' | 'conta';
 
 export interface ItemDeMenu {
   chave: ChaveDeMenu;
@@ -13,8 +13,11 @@ export interface ItemDeMenu {
 export const ITENS_DE_MENU: ItemDeMenu[] = [
   { chave: 'visao-geral', rotulo: 'Visão geral', permissao: 'PlatformOverviewRead', caminho: '/plataforma' },
   { chave: 'empresas', rotulo: 'Empresas', permissao: 'PlatformTenantRead', caminho: '/plataforma/empresas' },
+  // Etapa 07.2A: gestão comercial (registros preparatórios, sem efeito operacional).
+  { chave: 'comercial', rotulo: 'Comercial', permissao: 'PlatformCommercialRead', caminho: '/plataforma/comercial' },
   { chave: 'operadores', rotulo: 'Operadores', permissao: 'PlatformOperatorManage', caminho: '/plataforma/operadores' },
   { chave: 'auditoria', rotulo: 'Auditoria', permissao: 'PlatformAuditRead', caminho: '/plataforma/auditoria' },
+  { chave: 'auditoria-comercial', rotulo: 'Auditoria comercial', permissao: 'PlatformCommercialAuditRead', caminho: '/plataforma/auditoria-comercial' },
   { chave: 'conta', rotulo: 'Minha conta', caminho: '/plataforma/conta' },
 ];
 

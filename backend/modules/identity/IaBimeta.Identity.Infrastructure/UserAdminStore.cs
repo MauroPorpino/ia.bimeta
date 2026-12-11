@@ -269,12 +269,47 @@ internal sealed class UserAdminStore : IUserAdminStore
 
     public async Task RemoveOverrideAsync(UserPermissionOverride item, CancellationToken cancellationToken)
     {
+        if (item.IsCommercialApprovalPending())
+        {
+            throw new InvalidOperationException("Uma permissão com aprovação comercial pendente só é resolvida pela aprovação expressa.");
+        }
+
         _db.PermissionOverrides.Remove(item);
         await _db.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<int> RemoveOverridesAsync(Guid userId, Guid? organizationId, CancellationToken cancellationToken) =>
-        await _db.PermissionOverrides.Where(o => o.UserId == userId && o.OrganizationId == organizationId).ExecuteDeleteAsync(cancellationToken);
+    /// <summary>
+    /// R2 (DE-E07-H22): a exclusão em massa NUNCA remove linha pendente (filtro do próprio banco); a restrição individual de uma linha pendente é retirada na mesma operação (a linha volta a ser só a pendência e
+    /// continua negada). Chamada dentro da transação da operação administrativa.
+    /// </summary>
+    public async Task<int> RemoveOverridesAsync(Guid userId, Guid? organizationId, CancellationToken cancellationToken)
+    {
+        await _db.PermissionOverrides
+            .Where(o => o.UserId == userId && o.OrganizationId == organizationId && o.CommercialApprovalPending && o.CreatedByUserId != null)
+            .ExecuteUpdateAsync(set => set.SetProperty(o => o.CreatedByUserId, (Guid?)null), cancellationToken);
+        return await _db.PermissionOverrides
+            .Where(o => o.UserId == userId && o.OrganizationId == organizationId && !o.CommercialApprovalPending)
+            .ExecuteDeleteAsync(cancellationToken);
+    }
+
+    public async Task ResolveCommercialApprovalAsync(UserPermissionOverride item, CancellationToken cancellationToken)
+    {
+        if (!item.IsCommercialApprovalPending())
+        {
+            throw new InvalidOperationException("Esta porta resolve somente permissão com aprovação comercial pendente.");
+        }
+
+        if (item.IsIndividualRestriction())
+        {
+            item.ApproveKeepingIndividualRestriction();
+        }
+        else
+        {
+            _db.PermissionOverrides.Remove(item);
+        }
+
+        await _db.SaveChangesAsync(cancellationToken);
+    }
 
     public Task SaveChangesAsync(CancellationToken cancellationToken) => _db.SaveChangesAsync(cancellationToken);
 

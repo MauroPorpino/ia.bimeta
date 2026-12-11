@@ -23,6 +23,8 @@ internal sealed class UserPermissionOverrideConfiguration : IEntityTypeConfigura
         builder.Property(o => o.Effect).HasColumnName("effect").HasConversion<string>().HasMaxLength(10).IsRequired();
         builder.Property(o => o.CreatedAt).HasColumnName("created_at");
         builder.Property(o => o.CreatedByUserId).HasColumnName("created_by_user_id");
+        // R2 (DE-E07-H22): aprovação comercial pendente — gravada só pelas migrations da transição, desmarcada só pela aprovação expressa. CHECK na migration Licensing04: só em restrição comercial do escopo do tenant.
+        builder.Property(o => o.CommercialApprovalPending).HasColumnName("commercial_approval_pending").IsRequired();
 
         builder.HasOne<User>().WithMany().HasForeignKey(o => new { o.TenantId, o.UserId }).OnDelete(DeleteBehavior.Cascade);
 

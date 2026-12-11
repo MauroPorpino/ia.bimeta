@@ -103,3 +103,15 @@ O desenvolvimento privilegia:
 Evitam-se perfeccionismo, complexidade prematura, refatorações desnecessárias e antecipação de funcionalidades.
 
 **Limite:** essas diretrizes **não autorizam reduzir artificialmente a severidade** de problemas reais nem comprometer garantias essenciais (isolamento, autorização efetiva, atomicidade, auditoria). Não alteram o fluxo do §3 nem as restrições do §6 (commit só com autorização expressa; a etapa seguinte nunca é iniciada automaticamente). Aplicação na Etapa 06: a validação definitiva (ETAPA-06 §22) foi uma única rodada, sobre a versão estabilizada.
+
+## 11. Metodologia de Desenvolvimento Acelerado (DG-006, aprovada em 11/12/2026)
+
+Aprovada pelo proprietário em 11/12/2026 para acelerar a entrega sem perder as garantias do §9 e o limite do §10. Complementa o §10; não o revoga.
+
+- **Autonomia técnica dentro do escopo:** o implementador corrige, sem nova autorização, problemas técnicos dentro do escopo aprovado da etapa (inclusive ajustes estruturais pequenos e necessários, como uma migration aditiva), registrando a justificativa no plano da etapa. Fora do escopo, ou diante de conflito com decisão aprovada, explica e pede orientação.
+- **Testes intermediários direcionados:** durante as correções, executam-se só os testes dos componentes afetados e das garantias em risco (unitários, integração direcionada, arquitetura), sempre com dados sintéticos e ambiente isolado.
+- **Auditoria consolidada:** a auditoria independente avalia o conjunto da entrega numa rodada, em vez de rodadas sucessivas por detalhe.
+- **Reauditorias proporcionais:** restritas aos achados corrigidos e aos impactos diretos, com profundidade proporcional à severidade.
+- **Regressão completa preferencialmente sobre a versão final estabilizada:** uma rodada planejada, sem repetição indiscriminada; reexecuções isoladas classificam falhas como preexistentes, regressões comprovadas ou causas indeterminadas.
+
+**Preservado (sem exceção):** **aprovação expressa do proprietário** para decisões empresariais, homologação, **commit definitivo** e **produção**; as restrições do §6; e o limite do §10 (não reduzir severidade de problemas reais nem comprometer isolamento, autorização efetiva, atomicidade e auditoria).

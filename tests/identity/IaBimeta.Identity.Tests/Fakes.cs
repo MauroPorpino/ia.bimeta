@@ -549,12 +549,44 @@ internal sealed class AdminEmMemoria : IUserAdminStore
 
     public Task RemoveOverrideAsync(UserPermissionOverride item, CancellationToken cancellationToken)
     {
+        if (item.IsCommercialApprovalPending())
+        {
+            throw new InvalidOperationException("Uma permissão com aprovação comercial pendente só é resolvida pela aprovação expressa.");
+        }
+
         _dados.Ajustes.Remove(item);
         return Task.CompletedTask;
     }
 
-    public Task<int> RemoveOverridesAsync(Guid userId, Guid? organizationId, CancellationToken cancellationToken) =>
-        Task.FromResult(_dados.Ajustes.RemoveAll(o => o.UserId == userId && o.OrganizationId == organizationId));
+    // Mesmo contrato do store real (R2): a exclusão em massa nunca remove linha pendente e retira a restrição individual dela.
+    public Task<int> RemoveOverridesAsync(Guid userId, Guid? organizationId, CancellationToken cancellationToken)
+    {
+        foreach (var pendente in _dados.Ajustes.Where(o => o.UserId == userId && o.OrganizationId == organizationId && o.IsCommercialApprovalPending() && o.IsIndividualRestriction()))
+        {
+            pendente.ReleaseIndividualRestrictionWhilePending(DateTimeOffset.UtcNow);
+        }
+
+        return Task.FromResult(_dados.Ajustes.RemoveAll(o => o.UserId == userId && o.OrganizationId == organizationId && !o.IsCommercialApprovalPending()));
+    }
+
+    public Task ResolveCommercialApprovalAsync(UserPermissionOverride item, CancellationToken cancellationToken)
+    {
+        if (!item.IsCommercialApprovalPending())
+        {
+            throw new InvalidOperationException("Esta porta resolve somente permissão com aprovação comercial pendente.");
+        }
+
+        if (item.IsIndividualRestriction())
+        {
+            item.ApproveKeepingIndividualRestriction();
+        }
+        else
+        {
+            _dados.Ajustes.Remove(item);
+        }
+
+        return Task.CompletedTask;
+    }
 
     public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

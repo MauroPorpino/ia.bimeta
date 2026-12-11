@@ -135,6 +135,10 @@ export interface OperatorPermission {
   fromRole: boolean;
   override: 'Grant' | 'Deny' | null;
   effective: boolean;
+  /** E072A-04-02: restrição da transição H22 — só a aprovação expressa (comando commercial-access) a remove. */
+  transitionRestricted?: boolean;
+  /** R2 (Prompt 09): restrição individual (com autor), que coexiste com a aprovação pendente e é preservada por ela. */
+  individualRestriction?: boolean;
 }
 
 export interface OperatorDetail {

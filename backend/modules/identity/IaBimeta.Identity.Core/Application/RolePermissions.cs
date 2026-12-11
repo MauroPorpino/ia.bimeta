@@ -103,6 +103,12 @@ public static class RolePermissions
         Permission.PlatformPermissionManage,
         Permission.PlatformAuditRead,
         Permission.PlatformOverviewRead,
+        // Etapa 07.2A (DE-E07-H17): gestão comercial completa. Operadores EXISTENTES na migração de transição recebem restrição individual destas (DE-E07-H22).
+        Permission.PlatformCommercialRead,
+        Permission.PlatformPriceTableManage,
+        Permission.PlatformContractManage,
+        Permission.PlatformDiscountManage,
+        Permission.PlatformCommercialAuditRead,
     };
 
     private static readonly Permission[] PlatformCommercialPermissions =
@@ -113,12 +119,20 @@ public static class RolePermissions
         Permission.PlatformTenantQuotaManage,
         Permission.PlatformFirstAdminManage,
         Permission.PlatformOverviewRead,
+        // Etapa 07.2A (DE-E07-H17): gestão comercial completa (preparatória, sem efeito operacional).
+        Permission.PlatformCommercialRead,
+        Permission.PlatformPriceTableManage,
+        Permission.PlatformContractManage,
+        Permission.PlatformDiscountManage,
+        Permission.PlatformCommercialAuditRead,
     };
 
     private static readonly Permission[] PlatformViewerPermissions =
     {
         Permission.PlatformTenantRead,
         Permission.PlatformOverviewRead,
+        // Etapa 07.2A (DE-E07-H17): só a consulta comercial.
+        Permission.PlatformCommercialRead,
     };
 
     /// <param name="organizationId">A organização da concessão, ou nulo para a concessão de escopo do tenant.</param>

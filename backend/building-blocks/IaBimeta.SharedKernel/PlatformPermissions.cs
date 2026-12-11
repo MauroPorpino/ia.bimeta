@@ -11,6 +11,13 @@ public static class PlatformPermissions
         Permission.PlatformTenantRead, Permission.PlatformTenantCreate, Permission.PlatformTenantUpdate, Permission.PlatformTenantQuotaManage,
         Permission.PlatformFirstAdminManage, Permission.PlatformTenantSuspend, Permission.PlatformOperatorManage, Permission.PlatformPermissionManage,
         Permission.PlatformAuditRead, Permission.PlatformOverviewRead,
+        Permission.PlatformCommercialRead, Permission.PlatformPriceTableManage, Permission.PlatformContractManage, Permission.PlatformDiscountManage, Permission.PlatformCommercialAuditRead,
+    };
+
+    /// <summary>As permissões comerciais da plataforma (Etapa 07.2A, DE-E07-H17). Subconjunto de <see cref="Items"/>.</summary>
+    public static IReadOnlyList<Permission> Commercial { get; } = new[]
+    {
+        Permission.PlatformCommercialRead, Permission.PlatformPriceTableManage, Permission.PlatformContractManage, Permission.PlatformDiscountManage, Permission.PlatformCommercialAuditRead,
     };
 
     public static bool IsPlatform(Permission permission) => All.Contains(permission);

@@ -143,6 +143,8 @@ Consequências:
 
 O administrador comercial (rotas) fica no **host/Platform**, como hoje; as permissões comerciais entram no catálogo de permissões do Identity (014.12), sem perfil fixo (PI-07).
 
+> **09/12/2026 — DE-E07-H01:** a PA foi **ratificada exclusivamente no escopo da 07.2A**, com nove garantias (sem efeito sobre limites, sem contrato automático para legados, sem mecanismos paralelos, operações com efeito reservadas à 07.2B). Não é aprovação técnica definitiva de ADR. O subconjunto da PA usado na 07.2A e as divergências de detalhe (DV-2A-01 a 09) estão em [ETAPA-07-2A-PLANO-DETALHADO.md](ETAPA-07-2A-PLANO-DETALHADO.md) §4, §12 e §20.
+
 ### 4.3. Modelo mínimo proposto (aditivo; nomes ilustrativos)
 
 | Tabela | Conteúdo | Notas |

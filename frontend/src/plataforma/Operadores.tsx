@@ -228,7 +228,10 @@ function NovoOperador({ api, podeEscolherPerfil, onCancelar, onCriado }: { api: 
   );
 }
 
-export function situacaoDaPermissao(p: Pick<OperatorPermission, 'fromRole' | 'override'>): string {
+export function situacaoDaPermissao(p: Pick<OperatorPermission, 'fromRole' | 'override' | 'transitionRestricted' | 'individualRestriction'>): string {
+  if (p.transitionRestricted) {
+    return p.individualRestriction ? 'Retirada individualmente (aprovação comercial pendente)' : 'Aguardando aprovação (transição comercial)';
+  }
   if (p.override === 'Grant') {
     return 'Concedida';
   }
@@ -430,7 +433,21 @@ function OperadorDetalhe({ api, me, id, onVoltar }: Props & { id: string; onVolt
                     <span className="permissao-nome">{p.label}</span>
                     <span className="etiqueta">{situacaoDaPermissao(p)}</span>
                     <span className={p.effective ? 'etiqueta' : 'etiqueta etiqueta-aviso'}>{p.effective ? 'Efetiva' : 'Não efetiva'}</span>
-                    {podePermissoes && (
+                    {podePermissoes && p.transitionRestricted && (
+                      <span className="acoes">
+                        {p.individualRestriction ? (
+                          <button type="button" className="btn btn-pequeno" disabled={ocupado} aria-label={`Retirar a restrição individual de ${p.label}`} onClick={() => void executar(() => api.removerPermissao(id, p.code))}>
+                            Retirar restrição individual
+                          </button>
+                        ) : (
+                          <button type="button" className="btn btn-pequeno" disabled={ocupado} aria-label={`Restringir individualmente ${p.label}`} onClick={() => void executar(() => api.definirPermissao(id, p.code, 'Deny'))}>
+                            Restringir individualmente
+                          </button>
+                        )}
+                        <span className="discreto">Liberada só pela aprovação expressa do proprietário</span>
+                      </span>
+                    )}
+                    {podePermissoes && !p.transitionRestricted && (
                       <span className="acoes">
                         {p.effective ? (
                           <button type="button" className="btn btn-pequeno" disabled={ocupado} aria-label={`Retirar ${p.label}`} onClick={() => void executar(() => api.definirPermissao(id, p.code, 'Deny'))}>

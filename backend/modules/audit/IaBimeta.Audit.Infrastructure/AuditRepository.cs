@@ -78,6 +78,13 @@ internal sealed class AuditRepository : IAuditRepository
     {
         var eventos = _db.Events.AsNoTracking();
 
+        // Etapa 07.2A: a auditoria comercial é um RECORTE fixo da trilha da plataforma (prefixo imposto pelo serviço, não pelo filtro do usuário).
+        if (!string.IsNullOrEmpty(query.OperationPrefix))
+        {
+            var prefixo = query.OperationPrefix;
+            eventos = eventos.Where(e => e.Operation.StartsWith(prefixo));
+        }
+
         if (!string.IsNullOrWhiteSpace(query.OperationContains))
         {
             var operacao = query.OperationContains.Trim().ToLowerInvariant();

@@ -11,8 +11,8 @@ public sealed record OperatorView(Guid Id, string Email, string DisplayName, str
 
 public sealed record OperatorPage(IReadOnlyList<OperatorView> Items, int Total, int Page, int PageSize);
 
-/// <summary>Uma permissão de plataforma de um operador: o que o perfil dá, o ajuste individual e o resultado.</summary>
-public sealed record OperatorPermissionView(string Code, string Group, string Label, bool FromRole, string? Override, bool Effective);
+/// <summary>Uma permissão de plataforma de um operador: o que o perfil dá, o ajuste individual e o resultado. <c>TransitionRestricted</c>: aprovação comercial pendente (H22) — só a aprovação expressa a resolve; <c>IndividualRestriction</c> (R2, Prompt 09): restrição individual com autor, que coexiste com a pendência e é preservada pela aprovação.</summary>
+public sealed record OperatorPermissionView(string Code, string Group, string Label, bool FromRole, string? Override, bool Effective, bool TransitionRestricted = false, bool IndividualRestriction = false);
 
 public sealed record OperatorDetailView(OperatorView Operator, IReadOnlyList<OperatorPermissionView> Permissions);
 
@@ -27,6 +27,9 @@ public sealed record OperatorAccessIssued(OperatorView Operator, string Token, D
 public sealed class PlatformOperatorService
 {
     private static readonly Permission[] EssentialAdministratorPermissions = { Permission.PlatformOperatorManage, Permission.PlatformPermissionManage };
+
+    public const string TransitionRestrictionMessage =
+        "Esta permissão comercial está com aprovação pendente (DE-E07-H22): só a aprovação expressa do proprietário (comando commercial-access) a libera. Uma restrição individual pode ser registrada ou retirada sobre ela, sem torná-la efetiva.";
 
     private readonly IUserRepository _users;
     private readonly IGrantRepository _grants;
@@ -87,7 +90,11 @@ public sealed class PlatformOperatorService
     public async Task<OperatorAccessIssued> AdmitAsync(string? email, string? displayName, Role role, CancellationToken cancellationToken = default)
     {
         var contexto = await RequirePlatformAsync(Permission.PlatformOperatorManage, "platform.operator.admit", null, cancellationToken);
-        await RequireRoleAssignableAsync(contexto, role, "platform.operator.admit", null, cancellationToken);
+        if (!role.IsPlatform())
+        {
+            await _audit.WriteAsync(new AuditEntry("platform.operator.admit", "user", null, AuditOutcome.Denied), cancellationToken);
+            throw new AccessDeniedException(Permission.PlatformPermissionManage);
+        }
 
         User.ValidateProfile(email, displayName);
         var agora = _clock.GetUtcNow();
@@ -96,6 +103,10 @@ public sealed class PlatformOperatorService
 
         var emitido = await _store.RunExclusiveAsync(async ct =>
         {
+            // E072A-04-02: a cobertura do papel é conferida SOB A TRAVA, com a autoridade relida do responsável (antes, só pelo contexto da requisição, fora da trava). O novo operador nasce com a matriz do papel (H22): sem ajustes.
+            // R1 (Prompt 07): a permissão da OPERAÇÃO (gestão de operadores) também é relida sob a trava, como nas demais operações administrativas.
+            await RequireFreshAuthorityAsync(contexto, Permission.PlatformOperatorManage, "platform.operator.admit", null, ct);
+            await RequireRoleAssignableAsync(contexto, role, Array.Empty<UserPermissionOverride>(), "platform.operator.admit", null, ct);
             await _users.AddAsync(usuario, concessao, ct);
             return await IssueTokenAsync(contexto.TenantId, usuario.Id, contexto.Principal?.UserId, _clock.GetUtcNow(), ct);
         }, cancellationToken);
@@ -220,7 +231,7 @@ public sealed class PlatformOperatorService
         await ExclusiveAsync(Permission.PlatformPermissionManage, operacao, userId.ToString(), async ct =>
         {
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.PlatformPermissionManage, operacao, ct);
-            await RequireRoleAssignableAsync(contexto, role, operacao, userId, ct);
+            await RequireRoleAssignableAsync(contexto, role, detalhe.Overrides, operacao, userId, ct);
             var eraAdministrador = IsUsableAdministrator(detalhe);
 
             var existente = await _grants.FindAsync(userId, null, ct);
@@ -259,15 +270,31 @@ public sealed class PlatformOperatorService
                 throw new IdentityValidationException("O operador não tem perfil de plataforma.");
             }
 
-            // Só concede o que o responsável tem (a restrição não dá privilégio; a cobertura do alvo já foi conferida).
-            if (effect == OverrideEffect.Grant && !contexto.IsAllowed(permission, null))
-            {
-                await _audit.WriteAsync(new AuditEntry(operacao, "user", userId.ToString(), AuditOutcome.Denied), ct);
-                throw new AccessDeniedException(permission);
-            }
-
             var eraAdministrador = IsUsableAdministrator(detalhe);
             var existente = await _store.FindOverrideAsync(userId, null, permission, ct);
+
+            // R2 (Prompts 07 e 09, DE-E07-H22): numa permissão com aprovação comercial PENDENTE, conceder é recusado (só a aprovação expressa a resolve). Restringir é legítimo e não exige autoridade comercial:
+            // registra a restrição INDIVIDUAL na própria linha, que continua pendente e negada (a pendência é uma marca separada do autor, então restringir e depois restaurar não contorna a aprovação).
+            if (existente is not null && existente.IsCommercialApprovalPending())
+            {
+                if (effect != OverrideEffect.Deny)
+                {
+                    await _audit.WriteAsync(new AuditEntry(operacao, "user", userId.ToString(), AuditOutcome.Denied), ct);
+                    throw new IdentityValidationException(TransitionRestrictionMessage);
+                }
+
+                await RequireResultCoveredAsync(contexto, EffectivePermissions.Compute(detalhe.Grants, detalhe.Overrides), permission, userId, operacao, ct); // R1: autoridade relida (o resultado não muda)
+                existente.RestrictIndividuallyWhilePending(agora, contexto.Principal?.UserId ?? throw new AccessDeniedException(Permission.PlatformPermissionManage));
+                await _store.SaveChangesAsync(ct);
+                return true;
+            }
+
+            // R1 (Prompt 07): a mesma regra das demais operações — as permissões efetivas RESULTANTES do alvo precisam estar cobertas pela autoridade do responsável RELIDA sob a trava (antes, a concessão conferia
+            // só o contexto da requisição). Uma restrição nunca amplia; uma concessão só entrega o que o responsável ainda tem.
+            var ajustado = UserPermissionOverride.Create(contexto.TenantId, userId, null, permission, effect, agora, contexto.Principal?.UserId);
+            var resultantes = detalhe.Overrides.Where(o => !(o.OrganizationId is null && o.Permission == permission)).Append(ajustado).ToList();
+            await RequireResultCoveredAsync(contexto, EffectivePermissions.Compute(detalhe.Grants, resultantes), permission, userId, operacao, ct);
+
             if (existente is null)
             {
                 await _store.AddOverrideAsync(UserPermissionOverride.Create(contexto.TenantId, userId, null, permission, effect, agora, contexto.Principal?.UserId), ct);
@@ -293,6 +320,23 @@ public sealed class PlatformOperatorService
         await ExclusiveAsync(Permission.PlatformPermissionManage, operacao, userId.ToString(), async ct =>
         {
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.PlatformPermissionManage, operacao, ct);
+
+            // R2 (Prompt 09, DE-E07-H22): numa permissão com aprovação comercial PENDENTE, "remover" retira só a restrição INDIVIDUAL (a linha volta a ser a pendência e continua negada: nada fica efetivo);
+            // a pendência em si só é resolvida pela aprovação expressa.
+            if (detalhe.Overrides.FirstOrDefault(o => o.OrganizationId is null && o.Permission == permission && o.IsCommercialApprovalPending()) is { } pendente)
+            {
+                if (!pendente.IsIndividualRestriction())
+                {
+                    await _audit.WriteAsync(new AuditEntry(operacao, "user", userId.ToString(), AuditOutcome.Denied), ct);
+                    throw new IdentityValidationException(TransitionRestrictionMessage);
+                }
+
+                await RequireResultCoveredAsync(contexto, EffectivePermissions.Compute(detalhe.Grants, detalhe.Overrides), permission, userId, operacao, ct); // R1: autoridade relida (o resultado não muda)
+                var linha = await _store.FindOverrideAsync(userId, null, permission, ct) ?? throw new IdentityResourceNotFoundException("Ajuste");
+                linha.ReleaseIndividualRestrictionWhilePending(agora);
+                await _store.SaveChangesAsync(ct);
+                return true;
+            }
 
             // P1-01: remover uma restrição pode CONCEDER uma permissão que o responsável não tem. As permissões efetivas RESULTANTES precisam estar inteiramente cobertas pela autoridade do responsável, antes de gravar.
             var restantes = detalhe.Overrides.Where(o => !(o.OrganizationId is null && o.Permission == permission)).ToList();
@@ -321,11 +365,13 @@ public sealed class PlatformOperatorService
         {
             var detalhe = await RequireAdministrableAsync(contexto, userId, Permission.PlatformPermissionManage, operacao, ct);
 
-            // P1-01: restaurar o perfil descarta TODAS as restrições do alvo e pode conceder o que o responsável não tem. As permissões efetivas resultantes (só o perfil) precisam estar cobertas, antes de gravar.
-            await RequireResultCoveredAsync(contexto, EffectivePermissions.Compute(detalhe.Grants, Array.Empty<UserPermissionOverride>()), null, userId, operacao, ct);
+            // P1-01: restaurar o perfil descarta as restrições do alvo e pode conceder o que o responsável não tem. As permissões efetivas resultantes precisam estar cobertas, antes de gravar.
+            // E072A-04-02 (H22): as restrições da TRANSIÇÃO são preservadas (só a aprovação expressa as remove); as demais são descartadas.
+            var preservadas = detalhe.Overrides.Where(o => o.OrganizationId is null && CommercialAccessTransitionService.IsTransitionRestriction(o)).ToList();
+            await RequireResultCoveredAsync(contexto, EffectivePermissions.Compute(detalhe.Grants, preservadas), null, userId, operacao, ct);
 
             var eraAdministrador = IsUsableAdministrator(detalhe);
-            await _store.RemoveOverridesAsync(userId, null, ct);
+            await _store.RemoveOverridesAsync(userId, null, ct); // R2: a porta preserva as restrições da transição no próprio filtro do banco
             await EnsureAdministratorRemainsAsync(eraAdministrador, agora, ct);
             return true;
         }, cancellationToken);
@@ -426,6 +472,16 @@ public sealed class PlatformOperatorService
             : EffectivePermissions.Compute(detalhe.Grants, detalhe.Overrides);
     }
 
+    /// <summary>A permissão da operação, pela autoridade relida sob a trava (interseção com o contexto). Recusa audita Denied e não grava nada.</summary>
+    private async Task RequireFreshAuthorityAsync(RequestContext contexto, Permission permission, string operation, Guid? targetUserId, CancellationToken cancellationToken)
+    {
+        if (!HasAuthority(contexto, await FreshAuthorityAsync(contexto, cancellationToken), permission))
+        {
+            await _audit.WriteAsync(new AuditEntry(operation, "user", targetUserId?.ToString(), AuditOutcome.Denied), cancellationToken);
+            throw new AccessDeniedException(permission);
+        }
+    }
+
     private static bool HasAuthority(RequestContext contexto, IReadOnlyList<PermissionGrant> fresca, Permission permission, Guid? organizationId = null) =>
         contexto.IsAllowed(permission, organizationId) && fresca.Any(a => a.Permission == permission && (a.OrganizationId is null || a.OrganizationId == organizationId));
 
@@ -461,12 +517,22 @@ public sealed class PlatformOperatorService
             throw new AccessDeniedException(denied ?? Permission.PlatformPermissionManage);
         }
     }
-    /// <summary>Só papéis da plataforma, e só por quem tem TODAS as permissões do papel; o papel de administrador exige também <see cref="Permission.PlatformPermissionManage"/>.</summary>
-    private async Task RequireRoleAssignableAsync(RequestContext contexto, Role role, string operation, Guid? targetUserId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Só papéis da plataforma, e só por quem tem <see cref="Permission.PlatformPermissionManage"/> e TODAS as permissões NÃO comerciais do papel (regra da 07.1, inalterada). Para as permissões COMERCIAIS (E072A-04-02),
+    /// vale o RESULTADO: as permissões efetivas que o alvo terá (papel + ajustes que ele já tem, como as restrições da transição H22) precisam estar cobertas — assim um administrador ainda não aprovado mantém um
+    /// operador existente (também restrito) sem ampliar privilégio, e nunca entrega permissão comercial que não tem. Roda SOB A TRAVA, com a autoridade relida do responsável (interseção com o contexto).
+    /// </summary>
+    private async Task RequireRoleAssignableAsync(
+        RequestContext contexto, Role role, IReadOnlyList<UserPermissionOverride> targetOverrides, string operation, Guid? targetUserId, CancellationToken cancellationToken)
     {
-        var tudoCoberto = role.IsPlatform() && RolePermissions.Expand(role, null).All(p => contexto.IsAllowed(p.Permission, null));
-        var exigePermissao = role == Role.PlatformAdministrator;
-        if (tudoCoberto && (!exigePermissao || contexto.IsAllowed(Permission.PlatformPermissionManage, null)) && contexto.IsAllowed(Permission.PlatformPermissionManage, null))
+        var fresca = await FreshAuthorityAsync(contexto, cancellationToken);
+        var naoComerciais = role.IsPlatform()
+            && RolePermissions.Expand(role, null).Where(p => !PlatformPermissions.Commercial.Contains(p.Permission)).All(p => HasAuthority(contexto, fresca, p.Permission));
+        var resultado = role.IsPlatform()
+            ? EffectivePermissions.Compute(new[] { UserOrganizationGrant.Create(contexto.TenantId, targetUserId ?? Guid.CreateVersion7(), null, role, _clock.GetUtcNow(), null) }, targetOverrides.Where(o => o.OrganizationId is null))
+            : Array.Empty<PermissionGrant>();
+        var resultadoCoberto = resultado.All(g => HasAuthority(contexto, fresca, g.Permission, g.OrganizationId));
+        if (naoComerciais && resultadoCoberto && HasAuthority(contexto, fresca, Permission.PlatformPermissionManage))
         {
             return;
         }
@@ -519,7 +585,9 @@ public sealed class PlatformOperatorService
         var permissoes = PermissionCatalog.Platform.Select(p =>
         {
             var ajuste = d.Overrides.FirstOrDefault(o => o.OrganizationId is null && o.Permission == p.Permission);
-            return new OperatorPermissionView(p.Permission.ToString(), p.Group, p.Label, doPerfil.Contains(p.Permission), ajuste?.Effect.ToString(), efetivas.Contains(p.Permission));
+            return new OperatorPermissionView(
+                p.Permission.ToString(), p.Group, p.Label, doPerfil.Contains(p.Permission), ajuste?.Effect.ToString(), efetivas.Contains(p.Permission), ajuste is not null && CommercialAccessTransitionService.IsTransitionRestriction(ajuste),
+                ajuste is not null && ajuste.IsIndividualRestriction());
         }).ToList();
         return new OperatorDetailView(ToView(d), permissoes);
     }

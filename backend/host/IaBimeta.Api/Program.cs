@@ -24,6 +24,11 @@ if (args.Length > 0 && string.Equals(args[0], IaBimeta.Api.Provisioning.Platform
     return await IaBimeta.Api.Provisioning.PlatformInitCommand.RunAsync(args[1..], Console.Out);
 }
 
+if (args.Length > 0 && string.Equals(args[0], IaBimeta.Api.Provisioning.CommercialAccessCommand.Verb, StringComparison.Ordinal))
+{
+    return await IaBimeta.Api.Provisioning.CommercialAccessCommand.RunAsync(args[1..], Console.Out);
+}
+
 if (args.Length > 0 && string.Equals(args[0], IaBimeta.Api.Provisioning.MigrateCommand.Verb, StringComparison.Ordinal))
 {
     return await IaBimeta.Api.Provisioning.MigrateCommand.RunAsync(args[1..], Console.Out);
